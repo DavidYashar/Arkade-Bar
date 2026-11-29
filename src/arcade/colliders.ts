@@ -36,7 +36,9 @@ export const WALLS: Box[] = [
   { minX: -7.2, maxX: -2.2, minZ: 8.9, maxZ: 9.2 },
   { minX: 2.2, maxX: 7.2, minZ: 8.9, maxZ: 9.2 },
   // the street keeps the player on the block
-  { minX: -9, maxX: 9, minZ: 17.4, maxZ: 17.7 },
+  // The paving runs from the shopfront to the curb at z = 14.875, so the edge of
+  // the street is the curb itself rather than the far end of the block.
+  { minX: -9, maxX: 9, minZ: 14.9, maxZ: 15.2 },
   { minX: -9.1, maxX: -8.9, minZ: 9, maxZ: 17.6 },
   { minX: 8.9, maxX: 9.1, minZ: 9, maxZ: 17.6 },
 ];
@@ -78,6 +80,12 @@ export const DOORWAY: Box = { minX: -2.2, maxX: 2.2, minZ: 8.85, maxZ: 9.15 };
 
 export const DOOR_AT: [number, number] = [0, 9.0];
 
+/**
+ * The far edge of the walkable pavement. The paving runs to the curb at z = 14.875;
+ * the player stops a step short of it, so the camera never looks over the drop.
+ */
+export const STREET_EDGE = 14.5;
+
 export function blocked(x: number, z: number, radius: number, doorOpen: boolean): boolean {
   const boxes = doorOpen ? WALLS : [...WALLS, DOORWAY];
   for (const b of boxes) {
@@ -95,7 +103,9 @@ export function blocked(x: number, z: number, radius: number, doorOpen: boolean)
 
 /** The player can stand here: inside the street or inside the room, never between them. */
 export function insideBounds(x: number, z: number): boolean {
-  const street = z >= 8.9 && z <= 17.6 && x >= -8.9 && x <= 8.9;
+  // The pavement is 9 to 14.875 deep. Stop a step short of the curb, so the camera
+  // never hangs over the edge of the paving.
+  const street = z >= 8.9 && z <= STREET_EDGE && x >= -8.9 && x <= 8.9;
   const room = z >= -9 && z <= 9.2 && x >= -6.9 && x <= 6.9;
   const doorway = z > 8.6 && z < 9.4 && Math.abs(x) <= 2.1;
   return street || room || doorway;

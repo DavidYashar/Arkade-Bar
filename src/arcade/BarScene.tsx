@@ -18,7 +18,7 @@ import type { BlackjackState } from '@/games/blackjack/useBlackjack';
 import { DartsBoard, DARTS } from '@/games/darts/DartsBoard';
 import type { DartsState } from '@/games/darts/useDarts';
 import type { Shot } from '@/games/darts/board';
-import { NarrowsCabinet } from '@/games/narrows/NarrowsCabinet';
+import { NarrowsCabinet } from '@/games/rescue-boat/NarrowsCabinet';
 import { Jukebox, type JukeboxControls } from '@/games/jukebox/Jukebox';
 
 const EYE = 1.68;
@@ -37,6 +37,7 @@ function Player({
   dartsCam,
   jukeboxView,
   onPosition,
+  onWalk,
 }: {
   view: View;
   look: Look;
@@ -46,6 +47,8 @@ function Player({
   dartsCam: boolean;
   jukeboxView: boolean;
   onPosition: (x: number, z: number) => void;
+  /** Called while the player is actually walking, never for a scripted camera. */
+  onWalk?: () => void;
   onReady?: () => void;
   /** The seated table, with its cards, is on screen and the deal may start. */
   onTableReady?: () => void;
@@ -143,6 +146,7 @@ function Player({
     if (dir.lengthSq() > 1) dir.normalize();
 
     if (dir.lengthSq() > 0) {
+      onWalk?.();
       const sin = Math.sin(look.yaw);
       const cos = Math.cos(look.yaw);
       // Local +x is right, local -z is forward; rotate into the world by the camera's yaw.
@@ -536,8 +540,9 @@ function LabelAnchors() {
     const dealer = new Vector3(0, 0.845, 1.5).project(camera);
     const player = new Vector3(0, 0.845, 2.5).project(camera);
     const top = (v: Vector3) => (1 - (v.y * 0.5 + 0.5)) * 100;
-    document.documentElement.style.setProperty('--label-dealer', `${top(dealer) - 9}%`);
-    document.documentElement.style.setProperty('--label-player', `${top(player) + 6}%`);
+    // the offsets clear the cards themselves, which grew by a third
+    document.documentElement.style.setProperty('--label-dealer', `${top(dealer) - 12}%`);
+    document.documentElement.style.setProperty('--label-player', `${top(player) + 8}%`);
   });
   return null;
 }
@@ -689,6 +694,57 @@ function DebugScene() {
   return null;
 }
 
+/**
+ * Compiles every material the current view will need, off the main thread, before
+ * that view is ever drawn.
+ *
+ * Left alone, the first frame that shows a new view compiles its programs one after
+ * another inside a single animation callback: the room cost 19.5 seconds that way,
+ * and the seated table still cost 7.5 seconds the first time it was looked at.
+ * `compileAsync` hands each compile to the driver and yields between them, so the
+ * same shaders arrive without the freeze. The seated camera has to be placed before
+ * compiling, because it sees the table from straight above rather than from standing
+ * height.
+ */
+function WarmPrograms({ seat, onWarm }: { seat: boolean; onWarm: () => void }) {
+  const gl = useThree((state) => state.gl);
+  const scene = useThree((state) => state.scene);
+  const camera = useThree((state) => state.camera);
+
+  useEffect(() => {
+    let cancelled = false;
+    let done = false;
+    const finish = () => {
+      if (cancelled || done) return;
+      done = true;
+      onWarm();
+    };
+    // one frame, so every child has committed before anything is compiled
+    const start = window.requestAnimationFrame(() => {
+      if (seat) {
+        camera.position.set(0, 2.15, 2.0);
+        camera.rotation.set(-Math.PI / 2, 0, 0, 'YXZ');
+        camera.updateMatrixWorld(true);
+      }
+      const compile = (gl as unknown as { compileAsync?: (s: unknown, c: unknown) => Promise<void> }).compileAsync;
+      if (typeof compile !== 'function') {
+        finish();
+        return;
+      }
+      void compile.call(gl, scene, camera).then(finish).catch(finish);
+    });
+    // a driver that never answers must not hold the scene shut
+    const guard = window.setTimeout(finish, 25000);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(start);
+      window.clearTimeout(guard);
+    };
+  }, [gl, scene, camera, seat, onWarm]);
+
+  return null;
+}
+
 export function BarScene({
   view,
   look,
@@ -701,6 +757,7 @@ export function BarScene({
   onDartThrow,
   onNarrowsPlay,
   onPosition,
+  onWalk,
   onReady,
   onTableReady,
   onSeatedVisible,
@@ -720,6 +777,8 @@ export function BarScene({
   onDartThrow: (shot: Shot) => void;
   onNarrowsPlay: () => void;
   onPosition: (x: number, z: number) => void;
+  /** Called while the player is actually walking, never for a scripted camera. */
+  onWalk?: () => void;
   onReady?: () => void;
   /** The seated table and its cards are on screen. */
   onTableReady?: () => void;
@@ -743,9 +802,14 @@ export function BarScene({
     document.body.dataset.door = doorOpen ? 'open' : 'closed';
   }, [doorOpen]);
 
+  // Each view is warmed once: the room at load, then the seated table on the first sit.
+  const [roomWarm, setRoomWarm] = useState(false);
+  const [seatWarm, setSeatWarm] = useState(false);
+  const warm = seat ? seatWarm : roomWarm;
+
   return (
     <>
-    <Canvas shadows={coarse ? false : "percentage"} dpr={coarse ? 1 : [1, 2]} gl={{ antialias: !coarse }} frameloop={paused ? 'never' : coarse && !seat ? 'demand' : 'always'} camera={{ position: VIEWS[0]!.position, fov: 90, near: 0.05, far: 400 }}>
+    <Canvas shadows={coarse ? false : "percentage"} dpr={coarse ? 1 : [1, 2]} gl={{ antialias: false }} frameloop={paused || !warm ? 'never' : coarse && !seat ? 'demand' : 'always'} camera={{ position: VIEWS[0]!.position, fov: 90, near: 0.05, far: 400 }}>
       {coarse && !paused && !seat && <FrameCap fps={30} />}
       {perf && <PerfProbe />}
       <color attach="background" args={['#070d0a']} />
@@ -753,6 +817,11 @@ export function BarScene({
       {!seat && (warmRoom && onReady
         ? <WarmRoom key={loadingId} onReady={onReady} />
         : <ReadySignal key={loadingId} onReady={onReady} />)}
+      <WarmPrograms
+        key={`warm-${loadingId}-${seat ? 'seat' : 'room'}`}
+        seat={seat}
+        onWarm={() => (seat ? setSeatWarm(true) : setRoomWarm(true))}
+      />
       <ambientLight intensity={coarse && seat ? 0.58 : 0.38} color="#ffd9a8" />
       <hemisphereLight args={['#ffcf9a', '#0a1a12', 0.35]} />
       <pointLight position={[0, 4.2, 13.5]} intensity={seat ? 10 : 18} distance={14} color="#ffbf73" />
@@ -766,6 +835,7 @@ export function BarScene({
         dartsCam={dartsOn}
         jukeboxView={jukebox.focused}
         onPosition={onPosition}
+        onWalk={onWalk}
       />
       <JukeboxListener update={jukebox.updateListener} doorOpen={doorOpen} />
       <SkyStars />

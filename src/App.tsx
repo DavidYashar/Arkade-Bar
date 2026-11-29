@@ -19,8 +19,8 @@ const BrickBlitz = lazy(() =>
 const PinballTable = lazy(() =>
   import('./games/pinball/PinballGame').then(({ PinballTable }) => ({ default: PinballTable })),
 );
-const NarrowsGame = lazy(() =>
-  import('./games/narrows/NarrowsGame').then(({ NarrowsGame }) => ({ default: NarrowsGame })),
+const RescueBoatGame = lazy(() =>
+  import('./games/rescue-boat/RescueBoatGame').then(({ RescueBoatGame }) => ({ default: RescueBoatGame })),
 );
 
 function lookAt(view: View): Look {
@@ -44,6 +44,13 @@ export function App() {
   const [view, setView] = useState<View>({ ...VIEWS[0]!, position: [0, 1.68, 14.4] });
   const [look, setLook] = useState<Look>(() => lookAt(VIEWS[0]!));
   const [hint, setHint] = useState(true);
+  /** The walk hint has done its job once the player takes a step. */
+  const walked = useRef(false);
+  const handleWalk = useCallback(() => {
+    if (walked.current) return;
+    walked.current = true;
+    window.setTimeout(() => setHint(false), 1000);
+  }, []);
   const [seated, setSeated] = useState(false);
   const [nearTable, setNearTable] = useState(false);
   const [arcadeGame, setArcadeGame] = useState<'pinball' | 'brick-blitz' | 'narrows' | null>(null);
@@ -279,7 +286,6 @@ export function App() {
   }, [beginLoading]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setHint(false), 9000);
     // ?game=narrows opens the canyon straight away, for testing on its own
     const wanted = new URLSearchParams(window.location.search).get('game');
     if (wanted === 'narrows' || window.location.hash === '#narrows') {
@@ -295,8 +301,18 @@ export function App() {
       setPinballOpened(true);
       setArcadeGame('pinball');
     }
-    return () => window.clearTimeout(timer);
   }, []);
+
+  /**
+   * The walk hint steps aside on its own, but the clock only starts once the bar is
+   * actually on screen: counted from mount it expired behind the loading veil, so
+   * the player never saw it.
+   */
+  useEffect(() => {
+    if (loading || !hint) return;
+    const timer = window.setTimeout(() => setHint(false), 9000);
+    return () => window.clearTimeout(timer);
+  }, [loading, hint]);
 
   useEffect(() => {
     if (!loading) return;
@@ -397,6 +413,7 @@ export function App() {
                   seatedVisibleKey={seatedVisibleKey}
                   loadingId={loaderId}
                   onDartThrow={darts.throwAt}
+                  onWalk={handleWalk}
                   onPosition={(x, z) => {
                     walkPosition.current = { x, z };
                     setNearJukebox(Math.hypot(x - JUKEBOX_AT[0], z - JUKEBOX_AT[1]) < 2.7);
@@ -567,7 +584,7 @@ export function App() {
 
           {arcadeGame === 'narrows' && (
             <Suspense fallback={null}>
-              <NarrowsGame loading={loading} onExit={exitNarrows} onReady={loading ? finishLoading : undefined} />
+              <RescueBoatGame loading={loading} onExit={exitNarrows} onReady={loading ? finishLoading : undefined} />
             </Suspense>
           )}
         </div>
