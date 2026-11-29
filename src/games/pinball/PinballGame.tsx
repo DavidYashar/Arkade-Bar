@@ -904,7 +904,7 @@ function SideArrows() {
         const scale = ARROW_SCALE * factor;
         const first = gap + 0.03 * ARROW_SCALE;
         const last = length - 0.424 * ARROW_SCALE - 0.008;
-        const along = first + ((last - first) / 4) * i;
+        const along = first + ((last - first) / 8) * i;
 
         return {
           key: `${row.side}:${i}`,
