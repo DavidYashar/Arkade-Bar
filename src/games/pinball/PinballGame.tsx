@@ -62,12 +62,16 @@ const RAIL_H = 0.055;
 
 const SLATE = "#1d222a";
 const NEON = "#22e0ff";
-const WHITE = new THREE.Color("#ffffff");
 const NEON_VIOLET = "#a06bff";
 const AMBER = "#ffd166";
 
 const BALL_R = 0.0135;
 const BELL_R = 0.034;
+
+/** A struck bell blinks its own colour three times, and is dark again inside half a second. */
+const BELL_BLINK_MS = 480;
+const BELL_BLINKS = 3;
+const BELL_BLINK_DUTY = 0.45;
 
 /**
  * The head of the table: a semicircle from the left rail round to the lane divider.
@@ -209,6 +213,8 @@ const shared = {
   ball: null as RAPIER.RigidBody | null,
   /** Bumper index -> time it was last struck, for the light. */
   flash: {} as Record<number, number>,
+  /** Bumper index -> how lit it is this frame, for the probe. */
+  bellLevel: {} as Record<number, number>,
   charge: 0,
   plungerHeld: false,
   liftY: PLAY.y + .008,
@@ -361,8 +367,7 @@ function Bumper({
   z: number;
   color?: string;
   value?: number;
-}) {
-  const { scene } = useGLTF("/models/pinball/bumper.glb");
+}) {  const { scene } = useGLTF("/models/pinball/bumper.glb");
   const cap = useRef<THREE.MeshStandardMaterial | null>(null);
   const baseEmissive = useRef(new THREE.Color(color).multiplyScalar(0.5));
 
@@ -393,22 +398,26 @@ function Bumper({
   }, [scene, color]);
 
   const burst = useRef<THREE.PointLight>(null);
+  const glow = useMemo(() => new THREE.Color(color), [color]);
 
   useFrame(() => {
     const struck = shared.flash[id] ?? 0;
-    const since = (performance.now() - struck) / 1000;
-    // Bright and quick, then a short tail, so a hit is unmistakable.
-    const level = since < 0.45 ? Math.pow(1 - since / 0.45, 1.6) : 0;
+    const t = (performance.now() - struck) / BELL_BLINK_MS;
+    // Three hard blinks inside half a second, in the bell's own colour rather than
+    // washed to white, so a hit reads as this bell answering.
+    const phase = (t * BELL_BLINKS) % 1;
+    const level = t >= 0 && t < 1 && phase < BELL_BLINK_DUTY ? 1 : 0;
+
+    shared.bellLevel[id] = level;
 
     const material = cap.current;
     if (material) {
-      material.emissiveIntensity = 0.55 + level * 9;
-      material.emissive.copy(baseEmissive.current).lerp(WHITE, level * 0.85);
+      material.emissiveIntensity = 0.55 + level * 2.4;
+      material.emissive.copy(baseEmissive.current).lerp(glow, level * 0.9);
     }
     // The material glow alone reads weakly against the lit playfield, so the bell also
-    // throws light for as long as it is flashing.
-    if (burst.current) burst.current.intensity = level * 2.6;
-
+    // throws light while it is lit.
+    if (burst.current) burst.current.intensity = level * 2.2;
   });
 
   const face = useMemo(() => makeBellFace(value, color), [value, color]);
@@ -460,29 +469,134 @@ function TopBumper() {
   );
 }
 
+const BOLT_MS = 260;
+
+/** Paints a fork of lightning onto the arc's canvas: a wide glow, then a hot core. */
+function paintBolt(canvas: HTMLCanvasElement) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const size = canvas.width;
+  ctx.clearRect(0, 0, size, size);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.shadowColor = "rgba(120, 220, 255, 0.9)";
+  ctx.shadowBlur = size * 0.07;
+
+  const strand = (fx: number, fy: number, tx: number, ty: number, spread: number, steps: number) => {
+    const points: Array<[number, number]> = [];
+    for (let i = 0; i <= steps; i += 1) {
+      const t = i / steps;
+      const jitter = i === 0 || i === steps ? 0 : 1;
+      points.push([
+        fx + (tx - fx) * t + (Math.random() - 0.5) * spread * jitter,
+        fy + (ty - fy) * t + (Math.random() - 0.5) * spread * 0.45 * jitter,
+      ]);
+    }
+    const stroke = (width: number, colour: string) => {
+      ctx.beginPath();
+      points.forEach(([px, py], i) => (i ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
+      ctx.lineWidth = width;
+      ctx.strokeStyle = colour;
+      ctx.stroke();
+    };
+    stroke(size * 0.06, "rgba(110, 210, 255, 0.45)");
+    stroke(size * 0.019, "rgba(240, 255, 255, 0.95)");
+  };
+
+  // three strands climbing off the plate, plus a pair of forks across it
+  for (let i = 0; i < 3; i += 1) {
+    strand(
+      size * (0.34 + i * 0.16) + (Math.random() - 0.5) * size * 0.06,
+      size * 0.94,
+      size * (0.14 + Math.random() * 0.7),
+      size * 0.1,
+      size * (0.15 + Math.random() * 0.12),
+      6,
+    );
+  }
+  for (let i = 0; i < 2; i += 1) {
+    strand(
+      size * (0.42 + Math.random() * 0.16), size * 0.58,
+      size * (0.08 + Math.random() * 0.84), size * (0.04 + Math.random() * 0.34),
+      size * 0.2, 4,
+    );
+  }
+}
+
 /** The amber plate traced from the artwork, one per arm corner. */
 function Slingshot({ side }: { side: 1 | -1 }) {
   const { x, z, theta } = slingPlacement(side);
   const group = useRef<THREE.Group>(null);
+  const bolt = useRef<THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>>(null);
+  const camera = useThree((state) => state.camera);
+  const lastFlash = useRef(0);
 
-  // A short kick pulse, so the boost is visible as well as felt.
+  // The plate face glows while it is charged. Cloned, because the amber material is
+  // shared with every bell and post on the table.
+  const face = useMemo(() => {
+    const material = PART_AMBER.clone();
+    material.emissive = new THREE.Color("#9fe8ff");
+    material.emissiveIntensity = 0;
+    return material;
+  }, []);
+  const mapping = useMemo(() => ({ ...SLING_MAP, Face: face }), [face]);
+
+  const boltCanvas = useMemo(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 256;
+    canvas.height = 256;
+    return canvas;
+  }, []);
+  const boltTexture = useMemo(() => {
+    const texture = new THREE.CanvasTexture(boltCanvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    return texture;
+  }, [boltCanvas]);
+
   useFrame(() => {
-    const g = group.current;
-    if (!g) return;
     const struck = shared.slingFlash[side] ?? 0;
     const since = (performance.now() - struck) / 1000;
     const level = since < 0.22 ? 1 - since / 0.22 : 0;
-    g.scale.setScalar(SLING_SCALE * (1 + level * 0.16));
+
+    // A short kick pulse, so the boost is visible as well as felt.
+    if (group.current) group.current.scale.setScalar(SLING_SCALE * (1 + level * 0.16));
+    face.emissiveIntensity = level * 0.85;
+
+    if (struck !== lastFlash.current) {
+      lastFlash.current = struck;
+      paintBolt(boltCanvas);
+      boltTexture.needsUpdate = true;
+    }
+
+    const node = bolt.current;
+    if (!node) return;
+    const fade = Math.max(0, 1 - since / (BOLT_MS / 1000));
+    node.visible = fade > 0;
+    node.material.opacity = fade;
+    node.scale.setScalar(0.85 + (1 - fade) * 0.5);
+    // keep the arc facing the player, whatever the camera does
+    node.quaternion.copy(camera.quaternion);
   });
 
   return (
     <group ref={group} position={[x, PLAY.y + 0.008, z]}>
       <GltfPart
         url="/models/pinball/slingshot.glb"
-        mapping={SLING_MAP}
+        mapping={mapping}
         position={[0, 0, 0]}
         rotation={[0, theta, 0]}
       />
+      <mesh ref={bolt} position={[0, 0.062, 0]} visible={false}>
+        <planeGeometry args={[0.13, 0.13]} />
+        <meshBasicMaterial
+          map={boltTexture}
+          transparent
+          opacity={0}
+          depthWrite={false}
+          blending={THREE.AdditiveBlending}
+          toneMapped={false}
+        />
+      </mesh>
     </group>
   );
 }
@@ -1273,7 +1387,16 @@ function Pinball({
           bumperMap: bumperAt.size,
           slingMap: slingSides.current.size,
           bumperKicks: shared.bumperKicks,
+          bellLevel: { ...shared.bellLevel },
         };
+      };
+      // Fires a sling's arc on demand, for tuning the flash without waiting for a hit.
+      (window as unknown as { __slingFlash?: (side: 1 | -1) => void }).__slingFlash = (side) => {
+        shared.slingFlash[side] = performance.now();
+      };
+      // Same, for a bell's blink.
+      (window as unknown as { __bumpFlash?: (id: number) => void }).__bumpFlash = (id) => {
+        shared.flash[id] = performance.now();
       };
       shared.onScore = onScore;
       shared.onCombo = onCombo;
