@@ -14,8 +14,8 @@ for (const rank of RANKS) {
 }
 useTexture.preload('/cards/back.webp');
 
-export const CARD_W = 0.20;
-export const CARD_H = 0.28;
+export const CARD_W = 0.26;
+export const CARD_H = 0.364;
 export const BLACKJACK_TABLE_XZ = [0, 2] as const;
 const TABLE_Y = 0.862;
 
@@ -98,7 +98,7 @@ function Card({ rank, suit, down, target, delay, shoe, tilt = 0 }: CardProps) {
     <group ref={root}>
       <mesh castShadow>
         <planeGeometry args={[CARD_W, CARD_H]} />
-        <meshStandardMaterial map={texture} roughness={0.5} metalness={0.02} shadowSide={DoubleSide} />
+        <meshStandardMaterial map={texture} roughness={0.94} metalness={0} shadowSide={DoubleSide} />
       </mesh>
     </group>
   );
@@ -132,11 +132,11 @@ function HoleCard({ rank, suit, down, target, delay, shoe, tilt = 0 }: CardProps
       <group ref={flip}>
         <mesh castShadow>
           <planeGeometry args={[CARD_W, CARD_H]} />
-          <meshStandardMaterial map={back} roughness={0.5} metalness={0.02} shadowSide={DoubleSide} />
+          <meshStandardMaterial map={back} roughness={0.94} metalness={0} shadowSide={DoubleSide} />
         </mesh>
         <mesh rotation={[Math.PI, 0, 0]}>
           <planeGeometry args={[CARD_W, CARD_H]} />
-          <meshStandardMaterial map={face} roughness={0.5} metalness={0.02} />
+          <meshStandardMaterial map={face} roughness={0.94} metalness={0} />
         </mesh>
       </group>
     </group>
@@ -144,8 +144,8 @@ function HoleCard({ rank, suit, down, target, delay, shoe, tilt = 0 }: CardProps
 }
 
 const PER_ROW = 3;
-const SPACING = 0.21;
-const ROW_OVERLAP = 0.155;
+const SPACING = 0.273;
+const ROW_OVERLAP = 0.2;
 
 /**
  * Cards sit three to a row, anchored so the second card is always at the centre:

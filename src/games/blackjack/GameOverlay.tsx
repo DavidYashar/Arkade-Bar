@@ -95,22 +95,12 @@ export function GameOverlay({
       )}
 
       {state.phase === 'deciding' && (
-        <div className="mx-auto flex w-full max-w-2xl flex-wrap justify-center gap-2">
+        <div className="mx-auto flex w-full max-w-md justify-center gap-3">
           <button type="button" onClick={() => onAnswer('hit')} className="key key-cream pointer-events-auto">
             Hit
           </button>
           <button type="button" onClick={() => onAnswer('stand')} className="key key-ink pointer-events-auto">
             Stand
-          </button>
-          <button type="button" onClick={() => onAnswer('double')} className="key key-gold pointer-events-auto">
-            Double
-          </button>
-          <button
-            type="button"
-            disabled
-            className="key pointer-events-auto border border-[#3a4a40] bg-black/40 text-[#5d6f63]"
-          >
-            Split
           </button>
         </div>
       )}
