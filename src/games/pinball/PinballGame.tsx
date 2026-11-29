@@ -122,7 +122,7 @@ const BED_SECTIONS = [
 const FLIP_REST = 0.785;
 const FLIP_SWING = 0.524 * 1.5;
 const DOWNHILL = 1.5;
-const MAX_SPEED = 5.2;
+const MAX_SPEED = 4.6;
 
 const FLIPPER = { len: 0.1, thick: 0.014, width: 0.028 };
 const FLIP_SPEED = 26;
@@ -884,7 +884,13 @@ const ARROW_LIT_MS = 260;
 /** A ball over an arrow is fired at the wall that arrow points at. */
 const ARROW_REACH = 0.055;
 const ARROW_COOLDOWN_MS = 420;
-const ARROW_SHOT_SPEED = 4.4;
+const ARROW_SHOT_SPEED = 3.9;
+/**
+ * The arrows only answer a ball arriving from the flippers, so the ball has to be
+ * travelling up the table (towards -x, since the drain is at +x). A ball on its way down
+ * rides straight over them and is left alone.
+ */
+const ARROW_ARRIVE_SPEED = 0.15;
 
 type SideArrowSpot = {
   index: number;
@@ -1444,7 +1450,7 @@ function Pinball({
       const ball = w.createRigidBody(
         RAPIER.RigidBodyDesc.dynamic()
           .setTranslation(PLUNGER_X, PLUNGER_Y, CORRIDOR_Z)
-          .setLinearDamping(0.04)
+          .setLinearDamping(0.07)
           .setAngularDamping(0.4)
           .setCcdEnabled(true),
       );
@@ -1710,7 +1716,7 @@ function Pinball({
       );
       const v = ball.linvel();
       const incoming = Math.hypot(v.x, v.z);
-      const outSpeed = Math.min(MAX_SPEED, Math.max(3.2, incoming * 0.85 + 2.4));
+      const outSpeed = Math.min(MAX_SPEED, Math.max(3.0, incoming * 0.85 + 2.2));
       ball.setLinvel({ x: dir.x * outSpeed, y: 0.2, z: dir.z * outSpeed }, true);
     });
   }, []);
@@ -1724,6 +1730,9 @@ function Pinball({
   const strikeArrows = useCallback((ball: RAPIER.RigidBody) => {
     const now = performance.now();
     const t = ball.translation();
+    const v = ball.linvel();
+    // Only a ball climbing the table counts. One falling on to an arrow is ignored.
+    if (v.x > -ARROW_ARRIVE_SPEED) return;
 
     for (const arrow of SIDE_ARROWS) {
       if (now < (sideArrowCooldown.current[arrow.index] ?? 0)) continue;
@@ -1916,7 +1925,7 @@ function Pinball({
 
         const boost = Math.min(
           MAX_SPEED,
-          Math.max(3.9, incoming * 1.3 + 1.3),
+          Math.max(3.5, incoming * 1.2 + 1.2),
         );
         const vx = Math.cos(angle) * boost;
         const vz = Math.sin(angle) * boost;

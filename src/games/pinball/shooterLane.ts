@@ -5,7 +5,7 @@ export const SHOOTER_DIVIDER_Z = -.211;
 export const WALL_COLLIDER_HALF_HEIGHT = .045;
 
 export function launchSpeed(charge: number) {
-  return 2.05 + charge * 2.25;
+  return 1.95 + charge * 2.0;
 }
 
 export function addTableContainment(world: RAPIER.World, bedY: number, halfLength: number, halfWidth: number) {
