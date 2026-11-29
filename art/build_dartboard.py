@@ -158,6 +158,7 @@ def build():
     bpy.ops.export_scene.gltf(
         filepath=str(path), export_format="GLB", use_selection=True,
         export_apply=True, export_yup=True, export_cameras=False, export_lights=False,
+        export_image_format='WEBP', export_image_quality=90,
     )
     print(f"wrote {path.name} {path.stat().st_size / 1024:.0f} KB")
 

@@ -103,6 +103,11 @@ export function applyDart(starting: number, hit: Hit): DartResult {
 export const CHARGE_SECONDS = 1.15;
 export const RELEASE_MIN = 0.63;
 export const RELEASE_MAX = 0.69;
+/** How far a short throw drops, and how far a long one climbs, in millimetres. */
+export const SHORT_MM = 155;
+export const LONG_MM = 112;
+/** The share of that error that also throws the dart sideways. */
+const LATERAL_SHARE = .3;
 
 export type Shot = {
   x: number;
@@ -122,17 +127,30 @@ function nearWire(x: number, y: number): boolean {
   return r > OUTER_BULL_MM && r < DOUBLE_OUT_MM && distance < .65;
 }
 
+/**
+ * The dart leaves the hand at the point the mouse chose, and the timing decides
+ * how far from that point it lands.
+ *
+ * Inside the release window the error is zero, so the dart takes the reticle
+ * exactly. Outside it the dart runs down the throw: released early it falls
+ * short and low, held long it climbs and high, and either way it drifts out the
+ * side the throw was already leaning toward. Nothing here is random, so a player
+ * can learn their own bias and aim against it.
+ */
 export function releaseDart(x: number, y: number, heldSeconds: number, wireRoll: number): Shot {
   const power = Math.min(1, heldSeconds / CHARGE_SECONDS);
-  const early = Math.max(0, RELEASE_MIN - power);
-  const late = Math.max(0, power - RELEASE_MAX);
-  const impactY = y - early * 155 + late * 112;
+  const short = Math.max(0, RELEASE_MIN - power);
+  const long = Math.max(0, power - RELEASE_MAX);
+  const miss = short * SHORT_MM + long * LONG_MM;
+  const lean = Math.max(-1, Math.min(1, x / BOARD_RADIUS_MM));
+  const impactX = x + miss * LATERAL_SHARE * lean;
+  const impactY = y + long * LONG_MM - short * SHORT_MM;
   return {
-    x,
+    x: impactX,
     y: impactY,
     duration: .34 - .15 * power,
-    bounce: wireRoll < .30 && nearWire(x, impactY),
-    timing: early ? 'Released early' : late ? 'Held too long' : null,
+    bounce: wireRoll < .30 && nearWire(impactX, impactY),
+    timing: short ? 'Released early' : long ? 'Held too long' : null,
   };
 }
 

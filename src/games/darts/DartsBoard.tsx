@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useFrame } from '@react-three/fiber';
+import { useFrame, useThree } from '@react-three/fiber';
 import { useGLTF, useTexture } from '@react-three/drei';
 import * as THREE from 'three';
 import { playPlace, playTap } from '@/lib/sfx';
@@ -27,10 +27,12 @@ const WORLD = (xMm: number, yMm: number): [number, number, number] => [
   DARTS.boardZ + xMm * S,
 ];
 
-const AIM_SPEED = 150;
+const AIM_LIMIT = 205;
 const DART_SCALE = 1.15;
 const THROW_FROM: [number, number, number] = [DARTS.oche[0] + .5, DARTS.oche[1] - .04, DARTS.oche[2] + .02];
 const NEEDLE = new THREE.Vector3(-1, 0, 0);
+/** The middle of the board, for placing a control on it. */
+const BOARD_CENTRE = new THREE.Vector3(FACE_X, DARTS.boardY, DARTS.boardZ);
 
 /** Three darts already in the board when nobody is playing. */
 const IDLE_DARTS: Array<{ x: number; y: number; twist: number }> = [
@@ -95,32 +97,6 @@ function StuckDart({ x, y, twist = 0, duration }: { x: number; y: number; twist?
 
   return (
     <group ref={group} position={target} quaternion={rotation} scale={DART_SCALE}>
-      <primitive object={dart} />
-    </group>
-  );
-}
-
-function FallingDart({ x, y }: { x: number; y: number }) {
-  const dart = useDartModel();
-  const group = useRef<THREE.Group>(null);
-  const age = useRef(0);
-  const start = useMemo(() => WORLD(x, y), [x, y]);
-  const drift = useMemo(() => new THREE.Euler(Math.random() * 2, Math.random() * 6, Math.random() * 2), []);
-  const floor = 0.035;
-
-  useFrame((_, delta) => {
-    const node = group.current;
-    if (!node) return;
-    age.current = Math.min(2, age.current + delta);
-    const t = age.current;
-    const drop = 4.9 * t * t;
-    const yPos = Math.max(floor, start[1] - drop);
-    node.position.set(start[0] - Math.min(0.30, 0.16 * t), yPos, start[2] + Math.sin(t * 2.6) * 0.03);
-    node.rotation.set(drift.x + t * 7, drift.y + t * 4, drift.z + t * 5);
-  });
-
-  return (
-    <group ref={group} position={start} scale={DART_SCALE}>
       <primitive object={dart} />
     </group>
   );
@@ -225,88 +201,136 @@ export function DartsBoard({
   const { scene: boardScene } = useGLTF('/models/bar/dartboard.glb');
   const { scene: chalkboard } = useGLTF('/models/bar/chalkboard.glb');
   const { scene: lights } = useGLTF('/models/bar/arkade-darts-lights.glb');
+  const { camera, gl } = useThree();
+
+  // The face is the finest texture in the room, so it gets the sampler to match:
+  // without this the sisal smears as soon as the board is off centre.
+  useEffect(() => {
+    const anisotropy = Math.min(8, gl.capabilities.getMaxAnisotropy());
+    boardScene.traverse((node) => {
+      const mesh = node as THREE.Mesh;
+      const material = mesh.material as THREE.MeshStandardMaterial | undefined;
+      if (!material?.map) return;
+      material.map.anisotropy = anisotropy;
+      material.map.needsUpdate = true;
+    });
+  }, [boardScene, gl]);
   const [writing, setWriting] = useState(0);
   const rows = useMemo(() => state.rounds.map((value, index) => ({ index, value })), [state.rounds]);
   const chalk = useChalkboard(rows, state.round, writing);
 
   const aim = useRef({ x: 0, y: 0 });
-  const visibleAim = useRef({ x: 0, y: 0 });
   const power = useRef(0);
-  const charge = useRef<{ pointer: number; started: number } | null>(null);
-  const keys = useRef(new Set<string>());
+  const charge = useRef<{ started: number; via: 'key' | 'pointer' } | null>(null);
   const meter = useRef<THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>>(null);
+  const reticle = useRef<THREE.Group>(null);
   const [isCharging, setIsCharging] = useState(false);
   const [flight, setFlight] = useState<Shot | null>(null);
   const throwing = useRef(false);
 
   const canThrow = active && state.phase === 'aiming' && flight === null;
+  /** Read inside the listeners, so a dart in the air cannot be started again. */
+  const canThrowRef = useRef(canThrow);
+  canThrowRef.current = canThrow;
 
   useEffect(() => {
     if (active && state.phase !== 'idle' && state.phase !== 'summary') return;
     throwing.current = false;
     setFlight(null);
     aim.current = { x: 0, y: 0 };
-    visibleAim.current = { x: 0, y: 0 };
   }, [active, state.phase]);
+
+  // The mouse is the aim: one raycast onto the board's face, in board millimetres.
+  useEffect(() => {
+    if (!active) return;
+    const element = gl.domElement;
+    const plane = new THREE.Plane(new THREE.Vector3(1, 0, 0), -FACE_X);
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    const hit = new THREE.Vector3();
+    const move = (event: PointerEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest('[data-darts-ui]')) return;
+      const rect = element.getBoundingClientRect();
+      pointer.set(
+        ((event.clientX - rect.left) / rect.width) * 2 - 1,
+        -((event.clientY - rect.top) / rect.height) * 2 + 1,
+      );
+      raycaster.setFromCamera(pointer, camera);
+      if (!raycaster.ray.intersectPlane(plane, hit)) return;
+      aim.current.x = THREE.MathUtils.clamp((hit.z - DARTS.boardZ) / S, -AIM_LIMIT, AIM_LIMIT);
+      aim.current.y = THREE.MathUtils.clamp((hit.y - DARTS.boardY) / S, -AIM_LIMIT, AIM_LIMIT);
+    };
+    element.addEventListener('pointermove', move);
+    return () => element.removeEventListener('pointermove', move);
+  }, [active, camera, gl]);
 
   useEffect(() => {
     if (!active) return;
-    const down = (e: KeyboardEvent) => {
-      if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'ShiftLeft', 'ShiftRight'].includes(e.code)) {
-        if (e.code.startsWith('Arrow')) e.preventDefault();
-        keys.current.add(e.code);
-      }
-    };
-    const up = (e: KeyboardEvent) => keys.current.delete(e.code);
-    const blur = () => keys.current.clear();
-    window.addEventListener('keydown', down, { passive: false });
-    window.addEventListener('keyup', up);
-    window.addEventListener('blur', blur);
-    return () => {
-      blur();
-      window.removeEventListener('keydown', down);
-      window.removeEventListener('keyup', up);
-      window.removeEventListener('blur', blur);
-    };
-  }, [active]);
-
-  useEffect(() => {
-    if (!canThrow) return;
-    const down = (e: PointerEvent) => {
-      if (e.button !== 0 || charge.current || throwing.current) return;
-      // Controls are not the table: only the throw key may start a dart.
-      const target = e.target instanceof Element ? e.target : null;
-      if (target?.closest('[data-darts-ui]')) return;
-      if (target?.closest('button, a, input') && !target.closest('[data-darts-throw]')) return;
-      charge.current = { pointer: e.pointerId, started: performance.now() };
+    const begin = (via: 'key' | 'pointer') => {
+      if (!canThrowRef.current || charge.current) return;
+      charge.current = { started: performance.now(), via };
       power.current = 0;
       setIsCharging(true);
+    };
+    const release = (via: 'key' | 'pointer') => {
+      const held = charge.current;
+      if (!held || held.via !== via) return;
+      charge.current = null;
+      power.current = 0;
+      setIsCharging(false);
+      if (!canThrowRef.current) return;
+      throwing.current = true;
+      const { x, y } = aim.current;
+      setFlight(releaseDart(x, y, (performance.now() - held.started) / 1000, Math.random()));
     };
     const cancel = () => {
       charge.current = null;
       power.current = 0;
       setIsCharging(false);
     };
-    const up = (e: PointerEvent) => {
-      const held = charge.current;
-      if (e.button !== 0 || held?.pointer !== e.pointerId) return;
-      cancel();
-      const { x, y } = visibleAim.current;
-      throwing.current = true;
-      setFlight(releaseDart(x, y, (performance.now() - held.started) / 1000, Math.random()));
+
+    // Either hand draws the arm: the space bar, or the left button held anywhere
+    // that is not a control. Touch still only aims.
+    const down = (event: KeyboardEvent) => {
+      if (event.code !== 'Space' || event.repeat) return;
+      event.preventDefault();
+      begin('key');
     };
-    window.addEventListener('pointerdown', down);
-    window.addEventListener('pointerup', up);
+    const up = (event: KeyboardEvent) => {
+      if (event.code !== 'Space') return;
+      event.preventDefault();
+      release('key');
+    };
+    const pointerDown = (event: PointerEvent) => {
+      if (event.button !== 0 || event.pointerType !== 'mouse') return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest('[data-darts-ui]')) return;
+      if (target?.closest('button, a, input')) return;
+      event.preventDefault();
+      begin('pointer');
+    };
+    const pointerUp = (event: PointerEvent) => {
+      if (event.button !== 0 || event.pointerType !== 'mouse') return;
+      release('pointer');
+    };
+
+    window.addEventListener('keydown', down, { passive: false });
+    window.addEventListener('keyup', up);
+    window.addEventListener('pointerdown', pointerDown);
+    window.addEventListener('pointerup', pointerUp);
     window.addEventListener('pointercancel', cancel);
     window.addEventListener('blur', cancel);
     return () => {
       cancel();
-      window.removeEventListener('pointerdown', down);
-      window.removeEventListener('pointerup', up);
+      window.removeEventListener('keydown', down);
+      window.removeEventListener('keyup', up);
+      window.removeEventListener('pointerdown', pointerDown);
+      window.removeEventListener('pointerup', pointerUp);
       window.removeEventListener('pointercancel', cancel);
       window.removeEventListener('blur', cancel);
     };
-  }, [canThrow]);
+  }, [active]);
 
   useEffect(() => {
     if (state.phase !== 'settled') return;
@@ -322,27 +346,29 @@ export function DartsBoard({
     return () => cancelAnimationFrame(frame);
   }, [state.phase, state.round]);
 
-  useFrame(({ clock }, delta) => {
-    if (canThrow) {
-      const fineAim = keys.current.has('ShiftLeft') || keys.current.has('ShiftRight');
-      const step = Math.min(delta, 0.05) * AIM_SPEED * (fineAim ? .22 : 1);
-      if (keys.current.has('ArrowLeft')) aim.current.x -= step;
-      if (keys.current.has('ArrowRight')) aim.current.x += step;
-      if (keys.current.has('ArrowUp')) aim.current.y += step;
-      if (keys.current.has('ArrowDown')) aim.current.y -= step;
-      const limit = 205;
-      aim.current.x = THREE.MathUtils.clamp(aim.current.x, -limit, limit);
-      aim.current.y = THREE.MathUtils.clamp(aim.current.y, -limit, limit);
+  useFrame(() => {
+    // the charge is the only thing timed here; the aim belongs to the mouse
+    const held = charge.current ? (performance.now() - charge.current.started) / 1000 : 0;
+    power.current = Math.min(1, held / CHARGE_SECONDS);
 
-      const held = charge.current ? (performance.now() - charge.current.started) / 1000 : 0;
-      power.current = Math.min(1, held / CHARGE_SECONDS);
+    // Publish where the board is on screen, so the HUD can set a control on it.
+    // The vector is copied first: projecting writes the result back into it.
+    const centre = BOARD_CENTRE.clone().project(camera);
+    const view = gl.domElement.getBoundingClientRect();
+    document.documentElement.style.setProperty(
+      '--darts-board-x',
+      `${Math.round(view.left + ((centre.x + 1) / 2) * view.width)}px`,
+    );
+    document.documentElement.style.setProperty(
+      '--darts-board-y',
+      `${Math.round(view.top + ((1 - centre.y) / 2) * view.height)}px`,
+    );
 
-      const t = clock.elapsedTime;
-      const tremor = 1.6 + Math.min(16, Math.max(0, power.current - RELEASE_MAX) * 24 + Math.max(0, held - CHARGE_SECONDS) * 7);
-      const shakeX = Math.sin(t * 9.1) * tremor + Math.sin(t * 3.3) * 2.4;
-      const shakeY = Math.cos(t * 8.3) * tremor + Math.cos(t * 2.7) * 2.2;
-      visibleAim.current.x = aim.current.x + shakeX;
-      visibleAim.current.y = aim.current.y + shakeY;
+    const marker = reticle.current;
+    if (marker) {
+      const [x, y, z] = WORLD(aim.current.x, aim.current.y);
+      marker.position.set(x - 0.004, y, z);
+      marker.visible = canThrow;
     }
 
     const bar = meter.current;
@@ -383,19 +409,29 @@ export function DartsBoard({
 
       <primitive object={lights} position={[DARTS.wallX, DARTS.boardY, DARTS.boardZ]} />
 
+      {/* Where the mouse is pointing: the dart takes this point exactly if the
+          throw is released inside the window. */}
+      <group ref={reticle} name="Darts aim reticle" rotation={[0, -Math.PI / 2, 0]} visible={false}>
+        <mesh>
+          <ringGeometry args={[0.0115, 0.0155, 48]} />
+          <meshBasicMaterial color="#ffd479" transparent opacity={0.85} depthWrite={false} toneMapped={false} />
+        </mesh>
+        <mesh>
+          <circleGeometry args={[0.0022, 14]} />
+          <meshBasicMaterial color="#ffe6b0" transparent opacity={0.95} depthWrite={false} toneMapped={false} />
+        </mesh>
+      </group>
+
       {/* in the room, three darts wait in the board; in a game, only what has been thrown */}
       {!active && IDLE_DARTS.map((dart, i) => <StuckDart key={`idle-${i}`} x={dart.x} y={dart.y} twist={dart.twist} />)}
-      {state.current.filter((dart) => dart.sticks && !dart.fallen).map((dart) => (
+      {state.current.filter((dart) => dart.sticks).map((dart) => (
         <StuckDart key={dart.id} x={dart.x} y={dart.y} duration={dart.duration} />
-      ))}
-      {state.current.filter((dart) => dart.fallen).map((dart) => (
-        <FallingDart key={`fall-${dart.id}`} x={dart.x} y={dart.y} />
       ))}
       {active && flight && <FlyingDart shot={flight} onImpact={onThrow} onFinish={() => {
         throwing.current = false;
         setFlight(null);
       }} />}
-      {canThrow && <HandDart charging={isCharging} power={power} aim={visibleAim} />}
+      {canThrow && <HandDart charging={isCharging} power={power} aim={aim} />}
 
     </group>
   );

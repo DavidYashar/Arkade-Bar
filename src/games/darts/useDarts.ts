@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { BOARD_RADIUS_MM, readHit, type Shot } from './board';
 
 export type Phase = 'idle' | 'aiming' | 'settled' | 'summary';
-export type Landed = { x: number; y: number; score: number; id: number; sticks: boolean; duration: number; fallen?: boolean };
+export type Landed = { x: number; y: number; score: number; id: number; sticks: boolean; duration: number };
 
 export const SETS = 5;
 const DARTS_PER_SET = 3;
@@ -44,30 +44,20 @@ export function useDarts() {
 
     const hit = readHit(shot.x, shot.y);
     const throws = before.throws + 1;
-    // a dart landing on one already in the board knocks it out, and drops itself: no score
-    const CLASH_MM = 11;
-    const clash = before.current.some(
-      (item) => item.sticks && !item.fallen && Math.hypot(item.x - hit.x, item.y - hit.y) < CLASH_MM,
-    );
-    const score = shot.bounce || clash ? 0 : hit.score;
+    const score = shot.bounce ? 0 : hit.score;
     const dart: Landed = {
       x: hit.x, y: hit.y, score, id: throws, duration: shot.duration,
-      sticks: !shot.bounce && !clash && Math.hypot(hit.x, hit.y) <= BOARD_RADIUS_MM,
-      fallen: clash,
+      sticks: !shot.bounce && Math.hypot(hit.x, hit.y) <= BOARD_RADIUS_MM,
     };
-    const current = before.current
-      .map((item) => (
-        item.sticks && !item.fallen && Math.hypot(item.x - hit.x, item.y - hit.y) < CLASH_MM
-          ? { ...item, fallen: true }
-          : item
-      ))
-      .concat(dart);
+    // Darts stack: a dart landing where one already stands scores its own value
+    // and leaves the one in the board alone.
+    const current = before.current.concat(dart);
     const dartIndex = current.length;
     const endTurn = dartIndex === DARTS_PER_SET;
     const points = current.reduce((sum, item) => sum + item.score, 0);
     const rounds = [...before.rounds];
     if (endTurn) rounds[before.round] = points;
-    const hitText = clash ? 'Clipped a dart, no score' : shot.bounce ? 'Wire bounce-out' : score === 0 ? 'Miss' : hit.label;
+    const hitText = shot.bounce ? 'Wire bounce-out' : score === 0 ? 'Miss' : hit.label;
     const next: DartsState = {
       ...before, rounds, current, throws, dartIndex, total: before.total + score,
       phase: endTurn ? 'settled' : 'aiming',
