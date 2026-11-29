@@ -230,10 +230,7 @@ const shared = {
   bumperKicks: 0,
   /** Plate side -> time it was last struck, for the flash. */
   slingFlash: { 1: 0, [-1]: 0 } as Record<number, number>,
-  combo: 0,
-  comboAt: 0,
   onScore: null as ((v: number) => void) | null,
-  onCombo: null as ((v: number) => void) | null,
 };
 
 function seeded(seed: number): () => number {
@@ -1195,7 +1192,6 @@ function Post({ x, z }: { x: number; z: number }) {
 function Pinball({
   onScore,
   onCharge,
-  onCombo,
   active,
   locked,
   onBallLost,
@@ -1203,7 +1199,6 @@ function Pinball({
 }: {
   onScore: (v: number) => void;
   onCharge: (v: number) => void;
-  onCombo: (v: number) => void;
   active: boolean;
   locked: boolean;
   onBallLost: () => void;
@@ -1580,7 +1575,6 @@ function Pinball({
         shared.flash[id] = performance.now();
       };
       shared.onScore = onScore;
-      shared.onCombo = onCombo;
       setReady(true);
       onPhysicsReady();
 
@@ -1698,13 +1692,8 @@ function Pinball({
       shared.flash[index] = now;
       audio.bell(index);
 
-      // Scored at the chain it was struck on, then the chain advances.
-      shared.score += b.value * (1 + shared.combo);
+      shared.score += b.value;
       shared.onScore?.(shared.score);
-      shared.combo = Math.min(6, shared.combo + 1);
-      shared.comboAt = now;
-      shared.onCombo?.(shared.combo);
-      audio.chain(shared.combo);
 
       // Radial, with a fallback when the ball is dead centre so it never sits there.
       const dir =
@@ -1775,10 +1764,6 @@ function Pinball({
       }
     }
 
-    if (shared.combo > 0 && performance.now() - shared.comboAt > 2600) {
-      shared.combo = 0;
-      shared.onCombo?.(0);
-    }
 
     if (shared.plungerHeld && mode.current === "idle") {
       shared.charge = Math.min(1, shared.charge + delta / 1.1);
@@ -1841,9 +1826,7 @@ function Pinball({
         if (!started || mode.current !== "play") return;
         const value = scoring.current[h1] ?? scoring.current[h2];
         if (value) {
-          // Each hit lands for more while the chain is warm.
-          const multiplier = 1 + shared.combo;
-          shared.score += value * multiplier;
+          shared.score += value;
           shared.onScore?.(shared.score);
         }
 
@@ -2045,7 +2028,7 @@ function quatFromY(angle: number): { x: number; y: number; z: number; w: number 
 
 // ------------------------------------------------------------------ cabinet shell
 
-function BackboxLcd({ score, chain, balls }: { score: number; chain: number; balls: number }) {
+function BackboxLcd({ score, balls }: { score: number; balls: number }) {
   const { ctx, texture } = useMemo(() => {
     const canvas = document.createElement("canvas");
     canvas.width = LCD_WIDTH;
@@ -2058,9 +2041,9 @@ function BackboxLcd({ score, chain, balls }: { score: number; chain: number; bal
 
   useLayoutEffect(() => {
     if (!ctx) return;
-    drawPinballLcd(ctx, score, chain, balls);
+    drawPinballLcd(ctx, score, balls);
     texture.needsUpdate = true;
-  }, [ctx, texture, score, chain, balls]);
+  }, [ctx, texture, score, balls]);
   useEffect(() => () => texture.dispose(), [texture]);
 
   const height = .2;
@@ -2078,7 +2061,7 @@ function BackboxLcd({ score, chain, balls }: { score: number; chain: number; bal
   );
 }
 
-function Cabinet({ score, chain, balls, mobile = false }: { score: number; chain: number; balls: number; mobile?: boolean }) {
+function Cabinet({ score, balls, mobile = false }: { score: number; balls: number; mobile?: boolean }) {
   const textures = useMemo(() => makeWoodTextures(), []);
   const wood = useMemo(
     () =>
@@ -2217,7 +2200,7 @@ function Cabinet({ score, chain, balls, mobile = false }: { score: number; chain
         >
           <primitive object={wood} attach="material" />
         </RoundedBox>
-        <BackboxLcd score={score} chain={chain} balls={balls} />
+        <BackboxLcd score={score} balls={balls} />
         {/* Lid, hinged at the top and standing open. */}
         <group position={[-0.015, 0.175, 0]} rotation={[0, 0, 0.55]}>
           <RoundedBox
@@ -2244,7 +2227,7 @@ useGLTF.preload("/models/pinball/slingshot.glb");
 useGLTF.preload("/models/pinball/lane_arm.glb");
 useGLTF.preload("/models/pinball/lane_arm_right.glb");
 
-function BackglassScreen({ score, chain, balls }: { score: number; chain: number; balls: number }) {
+function BackglassScreen({ score, balls }: { score: number; balls: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const [resizeTick, setResizeTick] = useState(0);
   useEffect(() => {
@@ -2265,9 +2248,9 @@ function BackglassScreen({ score, chain, balls }: { score: number; chain: number
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.save();
     ctx.scale(w / LCD_WIDTH, h / LCD_HEIGHT);
-    drawPinballLcd(ctx, score, chain, balls);
+    drawPinballLcd(ctx, score, balls);
     ctx.restore();
-  }, [score, chain, balls, resizeTick]);
+  }, [score, balls, resizeTick]);
   return <canvas ref={ref} className="h-full w-full" aria-hidden="true" />;
 }
 
@@ -2325,7 +2308,6 @@ export function PinballTable({ onExit, onReady, loadingId, active = true }: {
   const markPhysicsReady = useCallback(() => setPhysicsReady(true), []);
   const [score, setScore] = useState(0);
   const [charge, setCharge] = useState(0);
-  const [combo, setCombo] = useState(0);
   const [balls, setBalls] = useState(BALLS_PER_RUN);
   const [over, setOver] = useState(false);
   const [round, setRound] = useState(0);
@@ -2350,7 +2332,6 @@ export function PinballTable({ onExit, onReady, loadingId, active = true }: {
 
   const replay = useCallback(() => {
     setScore(0);
-    setCombo(0);
     setCharge(0);
     setBalls(BALLS_PER_RUN);
     setOver(false);
@@ -2374,7 +2355,7 @@ export function PinballTable({ onExit, onReady, loadingId, active = true }: {
       <div className="absolute inset-0 flex flex-col">
       {coarse && (
         <div className="relative h-[14dvh] w-full shrink-0">
-          <BackglassScreen score={score} chain={1 + combo} balls={balls} />
+          <BackglassScreen score={score} balls={balls} />
         </div>
       )}
       <div className="relative min-h-0 flex-1">
@@ -2415,12 +2396,11 @@ export function PinballTable({ onExit, onReady, loadingId, active = true }: {
 
         <ReadySignal key={loadingId} enabled={physicsReady} onReady={onReady} />
         <TableCamera mobile={coarse} />
-        <Cabinet score={score} chain={1 + combo} balls={balls} mobile={coarse} />
+        <Cabinet score={score} balls={balls} mobile={coarse} />
         <Pinball
           key={round}
           onScore={setScore}
           onCharge={setCharge}
-          onCombo={setCombo}
           active={active && loadingId === undefined}
           onPhysicsReady={markPhysicsReady}
           locked={over}
@@ -2497,7 +2477,7 @@ export function PinballTable({ onExit, onReady, loadingId, active = true }: {
           </div>
         </div>
       )}
-      <div className="sr-only">Score {score}. Chain ×{1 + combo}. Balls remaining {balls}.</div>
+      <div className="sr-only">Score {score}. Balls remaining {balls}.</div>
       <div className="pointer-events-none absolute inset-0 flex flex-col justify-end p-4 sm:p-6">
         <div className="mx-auto mb-24 w-40">
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">

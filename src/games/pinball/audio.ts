@@ -368,14 +368,6 @@ export class PinballAudio {
     this.tone(at, 220, 0.45, 0.2, "triangle", 70);
     this.burst(at + 0.05, 0.25, 400, 0.08, 0.7);
   }
-
-  /** Chain step: a short blip that climbs with the multiplier. */
-  chain(level: number): void {
-    if (!this.ctx) return;
-    const at = this.ctx.currentTime;
-    const f = 440 * Math.pow(2, Math.min(6, level) / 12);
-    this.tone(at, f, 0.14, 0.12, "triangle");
-  }
 }
 
 export const audio = new PinballAudio();
