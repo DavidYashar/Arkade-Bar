@@ -948,7 +948,7 @@ function Pinball({
   const bumperAt = useRef(new Map<number, { x: number; z: number }>()).current;
   const bumperHandles = useRef(new Map<number, number>());
   const slingSides = useRef(new Map<number, number>());
-  const bumperCooldown = useRef<Record<number, number>>({});
+  /** Cooldown per slingshot side and per chevron, so one pass cannot fire twice. */
   const stalled = useRef(0);
   const slingCooldown = useRef<Record<number, number>>({});
   const arrowCooldown = useRef<Record<number, number>>({});
@@ -1469,34 +1469,47 @@ function Pinball({
           ball.setLinvel({ x: vx, y: 0.15, z: vz }, true);
         }
 
-        // A bumper does not just bounce the ball, it fires it away.
+        // A bumper does not just bounce the ball, it fires it away. This is the one
+        // place a bumper is scored: the collider cannot be missed, where the wider
+        // proximity ring could be stepped over by a fast ball between two frames.
         const bumper = bumperAt.get(h1) ?? bumperAt.get(h2);
         if (bumper) {
           shared.bumperKicks += 1;
           const id = bumperHandles.current.get(h1) ?? bumperHandles.current.get(h2);
-          if (id !== undefined) shared.flash[id] = performance.now();
+          const now = performance.now();
+          if (id !== undefined) {
+            shared.flash[id] = now;
+            audio.bell(id);
+          }
 
           shared.combo = Math.min(6, shared.combo + 1);
-          shared.comboAt = performance.now();
+          shared.comboAt = now;
           shared.onCombo?.(shared.combo);
+          audio.chain(shared.combo);
 
           const t = ball.translation();
           const dx = t.x - bumper.x;
           const dz = t.z - bumper.z;
-          const len = Math.hypot(dx, dz);
+          const distance = Math.hypot(dx, dz);
           // Directly above the centre there is no radial direction to use, so fall
           // back to a fixed one; otherwise the ball just sits there.
           const dir =
-            len > 0.004
-              ? { x: dx / len, z: dz / len }
+            distance > 0.004
+              ? { x: dx / distance, z: dz / distance }
               : { x: 0.6, z: t.z >= bumper.z ? 0.8 : -0.8 };
-          const v = ball.linvel();
-          const incoming = Math.hypot(v.x, v.z);
-          const outSpeed = Math.min(6.5, Math.max(2.8, incoming * 0.85 + 2.2));
-          ball.setLinvel(
-            { x: dir.x * outSpeed, y: 0.35, z: dir.z * outSpeed },
+
+          // Put the ball just clear of the bell before kicking: inside the collider
+          // the solver would spend the impulse pushing it back out.
+          const clear = BELL_R + BALL_R + 0.002;
+          ball.setTranslation(
+            { x: bumper.x + dir.x * clear, y: PLAY.y + BALL_R + 0.002, z: bumper.z + dir.z * clear },
             true,
           );
+
+          const v = ball.linvel();
+          const incoming = Math.hypot(v.x, v.z);
+          const outSpeed = Math.min(MAX_SPEED, Math.max(3.2, incoming * 0.85 + 2.2));
+          ball.setLinvel({ x: dir.x * outSpeed, y: 0.2, z: dir.z * outSpeed }, true);
         }
       });
     }
@@ -1525,52 +1538,13 @@ function Pinball({
       ballRoot.current.quaternion.set(r.x, r.y, r.z, r.w);
     }
 
-    // Bells and slingshots are triggered by proximity rather than by collision
+    // Slingshots and chevrons are triggered by proximity rather than by collision
     // handle: it is deterministic, and it cannot be broken by a collider handle
-    // changing when the world is rebuilt.
+    // changing when the world is rebuilt. Bumpers are deliberately not here: they
+    // are scored and kicked by their collider, in the drain above.
     if (mode.current === "play") {
       const t = ball.translation();
       const now = performance.now();
-
-      BUMPERS.forEach((b, index) => {
-        const bz = M(b.dz);
-        const dx = t.x - b.x;
-        const dz = t.z - bz;
-        const distance = Math.hypot(dx, dz);
-        // Bell (0.034) + ball (0.0135) + a margin, so a fast ball cannot step over the
-        // trigger between two frames and pass through without a kick.
-        if (distance > 0.062) return;
-        if (now < (bumperCooldown.current[index] ?? 0)) return;
-        bumperCooldown.current[index] = now + 200;
-
-        shared.flash[index] = now;
-        audio.bell(index);
-        shared.combo = Math.min(6, shared.combo + 1);
-        shared.comboAt = now;
-        shared.onCombo?.(shared.combo);
-        audio.chain(shared.combo);
-
-        const value = b.value * (1 + shared.combo);
-        shared.score += value;
-        shared.onScore?.(shared.score);
-
-        // Radial direction, with a fallback when the ball is dead centre.
-        const len = distance || 1;
-        const dir = distance > 0.004 ? { x: dx / len, z: dz / len } : { x: 0.6, z: 0.8 };
-
-        // Put the ball just clear of the bell before kicking: otherwise the solver
-        // spends the impulse pushing it out of the collider and it barely moves.
-        const clear = BELL_R + BALL_R + 0.002;
-        ball.setTranslation(
-          { x: b.x + dir.x * clear, y: PLAY.y + BALL_R + 0.002, z: bz + dir.z * clear },
-          true,
-        );
-
-        const v = ball.linvel();
-        const incoming = Math.hypot(v.x, v.z);
-        const outSpeed = Math.min(MAX_SPEED, Math.max(3.2, incoming * 0.85 + 2.2));
-        ball.setLinvel({ x: dir.x * outSpeed, y: 0.2, z: dir.z * outSpeed }, true);
-      });
 
       for (const side of [1, -1] as const) {
         const plate = slingPlacement(side);
