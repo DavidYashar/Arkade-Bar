@@ -472,7 +472,7 @@ function Slingshot({ side }: { side: 1 | -1 }) {
     const struck = shared.slingFlash[side] ?? 0;
     const since = (performance.now() - struck) / 1000;
     const level = since < 0.22 ? 1 - since / 0.22 : 0;
-    g.scale.setScalar(1 + level * 0.16);
+    g.scale.setScalar(SLING_SCALE * (1 + level * 0.16));
   });
 
   return (
@@ -587,6 +587,20 @@ const SLING_CORNER = { x: -0.0367, z: 0.0099 };   // centroid -> obtuse corner
 const SLING_BISECTOR_LEFT = { x: 0.017, z: -0.399 };    // left plate
 const SLING_BISECTOR_RIGHT = { x: 0.527, z: 0.399 };    // right plate, mirrored — adjust here
 
+/** The plates read a little larger than the trace. */
+const SLING_SCALE = 1.12;
+/**
+ * The plate beside the left rail clears it by 2.4 mm at its traced size, so growing
+ * it in place would press it into the rail. Both plates move this far toward the
+ * middle instead, which keeps the tight one clear and still leaves the other one
+ * well inside its rail.
+ */
+const SLING_INSET = 0.008;
+/** A bigger plate has to trigger from its new edge, not its old one. */
+const SLING_REACH = 0.062 * SLING_SCALE;
+/** What a sling throws the ball at: up the table, back toward the middle. */
+const SLING_AIM = { x: -0.32, z: CENTER_Z };
+
 /** Elbow of each arm, where its two runs meet. */
 const ELBOW = { x: 0.232, z: 0.2595 };
 const ELBOW_RIGHT = { x: 0.232, z: -0.2045 };
@@ -610,7 +624,7 @@ function slingPlacement(side: 1 | -1) {
   const bisector = side > 0 ? SLING_BISECTOR_LEFT : SLING_BISECTOR_RIGHT;
   const theta = angleTo(bisector, ARM_RUN);
   const corner = rotate2(SLING_CORNER, theta);
-  return { x: elbow.x - corner.x, z: elbow.z - corner.z, theta };
+  return { x: elbow.x - corner.x, z: elbow.z - corner.z - side * SLING_INSET, theta };
 }
 
 
@@ -1550,21 +1564,28 @@ function Pinball({
         const plate = slingPlacement(side);
         const dx = t.x - plate.x;
         const dz = t.z - plate.z;
-        if (Math.hypot(dx, dz) > 0.062) continue;
+        if (Math.hypot(dx, dz) > SLING_REACH) continue;
         if (now < (slingCooldown.current[side] ?? 0)) continue;
         slingCooldown.current[side] = now + 260;
 
         const inward = side > 0 ? -1 : 1;
         const incoming = Math.hypot(ball.linvel().x, ball.linvel().z);
 
-        // Bounce off the face the ball actually hit, then add the boost on top. The
-        // spread keeps it unpredictable, as on a real slingshot.
+        // Throw it up the table and back toward the middle, rather than straight out
+        // of the face the ball touched: a ball arriving down the rail used to be sent
+        // back into the rail. Some of the contact normal is kept so it still reads as
+        // a bounce off the rubber, and the spread is tighter than the old 90 degrees.
         const awayX = t.x - plate.x;
         const awayZ = t.z - plate.z;
         const awayLen = Math.hypot(awayX, awayZ) || 1;
-        const base = Math.atan2(awayZ / awayLen, awayX / awayLen);
-        const spread = (Math.random() - 0.5) * (Math.PI * 0.5);
-        const angle = base + spread;
+        const aimX = SLING_AIM.x - t.x;
+        const aimZ = SLING_AIM.z - t.z;
+        const aimLen = Math.hypot(aimX, aimZ) || 1;
+        const mixX = (awayX / awayLen) * 0.35 + (aimX / aimLen) * 0.8;
+        const mixZ = (awayZ / awayLen) * 0.35 + (aimZ / aimLen) * 0.8;
+        const mixLen = Math.hypot(mixX, mixZ) || 1;
+        const angle =
+          Math.atan2(mixZ / mixLen, mixX / mixLen) + (Math.random() - 0.5) * (Math.PI / 6);
 
         const boost = Math.min(
           MAX_SPEED,
