@@ -852,7 +852,9 @@ function SideArrows() {
       const rot = -Math.atan2(uz, ux);
       const first = gap + TAIL_LEN;
       const last = length - TIP_LEN - 0.008;
-      const pitch = (last - first) / 2;
+      // Half the spacing each row would need to reach the far wall, so the three sit
+      // as a tight group off the plate's edge instead of strung across the field.
+      const pitch = (last - first) / 4;
 
       return [0, 1, 2].map((i) => {
         const along = first + pitch * i;
