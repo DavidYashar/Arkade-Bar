@@ -819,19 +819,52 @@ function TopArrows() {
   );
 }
 
-/** Two chevrons at mid-table, each pointing out at the wall it sits beside. */
-const SIDE_ARROWS = [
-  { x: 0.13, z: M(0.1), colour: "#e8403f", shade: "#9d211f", rot: -Math.PI / 2 },
-  { x: 0.13, z: M(-0.1), colour: "#22a7e0", shade: "#12659a", rot: Math.PI / 2 },
-];
+/** The middle of a side rail: half the table up, just inside the wall. */
+const WALL_MID_Z = HALF_W - 0.024;
 
+/**
+ * Three chevrons a side, laid along the line that runs from the slingshot plate to the
+ * middle of its side wall. The plates themselves are not quite mirrored (92.4 and
+ * -142.9 degrees, and 6 mm apart in z), so the right row is the left one reflected
+ * rather than measured, which is what makes the pair read as one pair.
+ */
 function SideArrows() {
   const geometry = useMemo(() => chevronGeometry(), []);
 
+  const arrows = useMemo(() => {
+    const plate = slingPlacement(1);
+    const end = { x: 0, z: WALL_MID_Z };
+    const dx = end.x - plate.x;
+    const dz = end.z - plate.z;
+    const length = Math.hypot(dx, dz);
+    const ux = dx / length;
+    const uz = dz / length;
+    const angle = Math.atan2(uz, ux);
+
+    const gap = 0.065;              // clear of the plate's edge
+    const pitch = (length - gap - 0.05) / 2;
+
+    return [1, -1].flatMap((side) =>
+      [0, 1, 2].map((i) => {
+        const along = gap + pitch * i;
+        const x = plate.x + ux * along;
+        const z = plate.z + uz * along;
+        return {
+          key: `${side}:${i}`,
+          x,
+          z: side > 0 ? z : 2 * CENTER_Z - z,
+          rot: side > 0 ? -angle : angle,
+          colour: side > 0 ? "#e8403f" : "#22a7e0",
+          shade: side > 0 ? "#9d211f" : "#12659a",
+        };
+      }),
+    );
+  }, []);
+
   return (
     <group>
-      {SIDE_ARROWS.map(({ x, z, colour, shade, rot }) => (
-        <group key={z} position={[x, PLAY.y + 0.0088, z]}>
+      {arrows.map(({ key, x, z, rot, colour, shade }) => (
+        <group key={key} position={[x, PLAY.y + 0.0088, z]} scale={0.85}>
           {/* The darker offset reads as the raised edge in the artwork. */}
           <mesh geometry={geometry} position={[0.004, -0.0004, 0.006]} rotation={[-Math.PI / 2, 0, rot]}>
             <meshBasicMaterial color={shade} toneMapped={false} side={THREE.DoubleSide} depthWrite={false} />
