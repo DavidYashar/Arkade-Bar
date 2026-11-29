@@ -829,12 +829,17 @@ const WALL_MID_Z = HALF_W - 0.024;
  * over the same depth.
  */
 const ARROW_ROWS = [
-  { side: 1 as const, to: { x: 0, z: -WALL_MID_Z }, colour: "#e8403f", shade: "#9d211f", lift: 0.0009 },
-  { side: -1 as const, to: { x: 0, z: WALL_MID_Z }, colour: "#22a7e0", shade: "#12659a", lift: 0 },
+  { side: 1 as const, to: { x: 0, z: -WALL_MID_Z }, colour: "#ff5aa8", shade: "#a82c62", lift: 0.0009 },
+  { side: -1 as const, to: { x: 0, z: WALL_MID_Z }, colour: "#39e07a", shade: "#137a3f", lift: 0 },
 ];
+
+/** Half a second lit, half a second dark. */
+const ARROW_BLINK_MS = 1000;
 
 function SideArrows() {
   const geometry = useMemo(() => chevronGeometry(), []);
+  const faces = useRef<(THREE.MeshBasicMaterial | null)[]>([]);
+  const shadows = useRef<(THREE.MeshBasicMaterial | null)[]>([]);
   const SCALE = 0.85;
   const TAIL_LEN = 0.03 * SCALE;
   const TIP_LEN = 0.034 * SCALE;
@@ -873,16 +878,43 @@ function SideArrows() {
     });
   }, [TAIL_LEN, TIP_LEN]);
 
+  useFrame(() => {
+    // A slow lamp: half a second lit, half a second dark.
+    const lit = performance.now() % ARROW_BLINK_MS < ARROW_BLINK_MS / 2;
+    faces.current.forEach((material) => {
+      if (material) material.opacity = lit ? 1 : 0.16;
+    });
+    shadows.current.forEach((material) => {
+      if (material) material.opacity = lit ? 0.9 : 0.2;
+    });
+  });
+
   return (
     <group>
-      {arrows.map(({ key, x, z, y, rot, colour, shade }) => (
+      {arrows.map(({ key, x, z, y, rot, colour, shade }, index) => (
         <group key={key} position={[x, y, z]} scale={SCALE}>
           {/* The darker offset reads as the raised edge in the artwork. */}
           <mesh geometry={geometry} position={[0.004, -0.0004, 0.006]} rotation={[-Math.PI / 2, 0, rot]}>
-            <meshBasicMaterial color={shade} toneMapped={false} side={THREE.DoubleSide} depthWrite={false} />
+            <meshBasicMaterial
+              ref={(material) => { shadows.current[index] = material; }}
+              color={shade}
+              transparent
+              opacity={0.9}
+              toneMapped={false}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+            />
           </mesh>
           <mesh geometry={geometry} rotation={[-Math.PI / 2, 0, rot]}>
-            <meshBasicMaterial color={colour} toneMapped={false} side={THREE.DoubleSide} depthWrite={false} />
+            <meshBasicMaterial
+              ref={(material) => { faces.current[index] = material; }}
+              color={colour}
+              transparent
+              opacity={1}
+              toneMapped={false}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+            />
           </mesh>
         </group>
       ))}
