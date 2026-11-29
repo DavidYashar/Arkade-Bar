@@ -108,7 +108,6 @@ const BUMPERS: { x: number; dz: number; color: string; value: number }[] = [
   // Centre pair, above the flippers: anything coming back down the middle is sent
   // back up the table.
   { x: -0.02, dz: 0, color: "#ffd166", value: 10 },
-  { x: 0.12, dz: 0, color: "#22e0ff", value: 20 },
 ];
 const PLUNGER_X = HALF_L - 0.115;
 const PLUNGER_Y = PLAY.y + BALL_R + .008;
@@ -820,6 +819,32 @@ function TopArrows() {
   );
 }
 
+/** Two chevrons at mid-table, each pointing out at the wall it sits beside. */
+const SIDE_ARROWS = [
+  { x: 0.13, z: M(0.1), colour: "#e8403f", shade: "#9d211f", rot: -Math.PI / 2 },
+  { x: 0.13, z: M(-0.1), colour: "#22a7e0", shade: "#12659a", rot: Math.PI / 2 },
+];
+
+function SideArrows() {
+  const geometry = useMemo(() => chevronGeometry(), []);
+
+  return (
+    <group>
+      {SIDE_ARROWS.map(({ x, z, colour, shade, rot }) => (
+        <group key={z} position={[x, PLAY.y + 0.0088, z]}>
+          {/* The darker offset reads as the raised edge in the artwork. */}
+          <mesh geometry={geometry} position={[0.004, -0.0004, 0.006]} rotation={[-Math.PI / 2, 0, rot]}>
+            <meshBasicMaterial color={shade} toneMapped={false} side={THREE.DoubleSide} depthWrite={false} />
+          </mesh>
+          <mesh geometry={geometry} rotation={[-Math.PI / 2, 0, rot]}>
+            <meshBasicMaterial color={colour} toneMapped={false} side={THREE.DoubleSide} depthWrite={false} />
+          </mesh>
+        </group>
+      ))}
+    </group>
+  );
+}
+
 /** Three chevrons on the shooter lane floor, blinking red and blue up the chute. */
 function LaneArrows() {
   const mats = useRef<(THREE.MeshBasicMaterial | null)[]>([]);
@@ -978,6 +1003,9 @@ function RolloverRing({ z }: { z: number }) {
     const out: [number, number][] = [];
     for (let i = 0; i < 12; i += 1) {
       const a = (i / 12) * Math.PI * 2;
+      // Only the up-table half: the lower arc has been cleared so the mouth below the
+      // bells is open.
+      if (Math.cos(a) > 0) continue;
       out.push([Math.cos(a) * 0.15 - 0.02, Math.sin(a) * 0.11]);
     }
     return out;
@@ -1229,10 +1257,12 @@ function Pinball({
         scoring.current[c.handle] = 50;
       }
 
-      // Posts.
-      const ring = (cx: number, cz: number, r: number, count: number) => {
+      // Posts. The lower arc of the big ring is skipped, matching the switched-off
+      // rollover dots above, so nothing invisible is left in the open mouth.
+      const ring = (cx: number, cz: number, r: number, count: number, upTableOnly = false) => {
         for (let i = 0; i < count; i += 1) {
           const a = (i / count) * Math.PI * 2;
+          if (upTableOnly && Math.cos(a) > 0) continue;
           const c = w.createCollider(
             RAPIER.ColliderDesc.cylinder(0.02, 0.007)
               .setTranslation(cx + Math.cos(a) * r, PLAY.y + 0.02, cz + Math.sin(a) * r)
@@ -1241,7 +1271,7 @@ function Pinball({
           scoring.current[c.handle] = 10;
         }
       };
-      ring(-0.02, M(0), 0.13, 12);
+      ring(-0.02, M(0), 0.13, 12, true);
       ring(-0.27, M(0), 0.075, 8);
 
       // Flippers: kinematic, so a rotation drags the ball rather than teleporting it.
@@ -1904,6 +1934,7 @@ function Cabinet({ score, chain, balls, mobile = false }: { score: number; chain
 
       <DropTargets />
       <RolloverRing z={M(0)} />
+      <SideArrows />
 
       <PlungerSpring />
       <ApronCard />
