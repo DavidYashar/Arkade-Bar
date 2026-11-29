@@ -833,8 +833,13 @@ const ARROW_ROWS = [
   { side: -1 as const, to: { x: 0, z: WALL_MID_Z }, colour: "#39e07a", shade: "#137a3f", lift: 0 },
 ];
 
-/** Half a second lit, half a second dark. */
-const ARROW_BLINK_MS = 1000;
+/**
+ * The chevrons run as a chase rather than a chorus: the chevron nearest each plate
+ * lights first, then the one above it, and the left row leads the right, 200 ms apart,
+ * so at no moment do all four switch together.
+ */
+const ARROW_STEP_MS = 200;
+const ARROW_LIT_MS = 260;
 
 function SideArrows() {
   const geometry = useMemo(() => chevronGeometry(), []);
@@ -879,13 +884,16 @@ function SideArrows() {
   }, [TAIL_LEN, TIP_LEN]);
 
   useFrame(() => {
-    // A slow lamp: half a second lit, half a second dark.
-    const lit = performance.now() % ARROW_BLINK_MS < ARROW_BLINK_MS / 2;
-    faces.current.forEach((material) => {
-      if (material) material.opacity = lit ? 1 : 0.16;
+    // Built left row first, so the flat array is already the order the chase runs in.
+    const now = performance.now();
+    const cycle = ARROW_STEP_MS * 4;
+    const litAt = (index: number) => (now - index * ARROW_STEP_MS + cycle) % cycle < ARROW_LIT_MS;
+
+    faces.current.forEach((material, index) => {
+      if (material) material.opacity = litAt(index) ? 1 : 0.16;
     });
-    shadows.current.forEach((material) => {
-      if (material) material.opacity = lit ? 0.9 : 0.2;
+    shadows.current.forEach((material, index) => {
+      if (material) material.opacity = litAt(index) ? 0.9 : 0.2;
     });
   });
 
