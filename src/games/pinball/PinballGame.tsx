@@ -856,7 +856,9 @@ function SideArrows() {
       // as a tight group off the plate's edge instead of strung across the field.
       const pitch = (last - first) / 4;
 
-      return [0, 1, 2].map((i) => {
+      // Two chevrons a row: the tail at the plate's edge and its follower, at the pitch
+      // the three of them used to keep.
+      return [0, 1].map((i) => {
         const along = first + pitch * i;
         return {
           key: `${row.side}:${i}`,
