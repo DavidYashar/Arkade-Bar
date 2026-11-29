@@ -118,6 +118,42 @@ body {
   }
 }
 
+@keyframes pinball-panel-rise {
+  from {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pinball-eye-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+@font-face {
+  font-family: "Uncial Antiqua";
+  src: url("/fonts/uncial-antiqua.woff2") format("woff2");
+  font-display: swap;
+}
+
+.pinball-result-title {
+  font-family: "Uncial Antiqua", Georgia, serif;
+}
+
+.pinball-result-eye {
+  position: absolute;
+  width: 3.1%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(circle at 38% 33%, #fff4e8 0%, #ffc5bb 14%, #ff3c52 37%, #d90020 62%, transparent 74%);
+  box-shadow: 0 0 7px 2px #ff193ebb, 0 0 16px 4px #ff143a80;
+}
+
 .panel-drop {
   animation: panel-drop 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }

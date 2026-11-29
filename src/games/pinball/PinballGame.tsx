@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { RoundedBox, useGLTF, useTexture } from "@react-three/drei";
+import { Html, RoundedBox, useGLTF, useTexture } from "@react-three/drei";
 import * as THREE from "three";
 import RAPIER from "@dimforge/rapier3d-compat";
 import { prepareRapier } from "@/lib/rapier";
@@ -15,6 +15,7 @@ import { drawPinballLcd, LCD_HEIGHT, LCD_WIDTH } from './lcd';
 import { BallReturn, DRAIN_EDGE, LIFT_OFFSET, RETURN_BACK, RETURN_CHANNEL_X } from './ballReturn';
 import { addTableContainment, launchSpeed, ShooterGate, SHOOTER_DIVIDER_Z } from './shooterLane';
 import jesterArtUrl from './jester-playfield.png';
+import resultPortraitUrl from './jester-game-over.webp';
 
 /**
  * Neon Pinball.
@@ -2306,6 +2307,69 @@ function ThumbKey({ code, label, children }: { code: string; label: string; chil
   );
 }
 
+/** Project the result panel onto the same plane as the printed playfield. */
+function PinballResult({ score, replay, portal, mobile }: {
+  score: number;
+  replay: () => void;
+  portal: RefObject<HTMLDivElement>;
+  mobile: boolean;
+}) {
+  const height = useThree(({ size }) => size.height);
+  // The top-down camera needs only screen-space scale. Use perspective on desktop.
+  return (
+    <Html
+      transform={!mobile}
+      center={mobile}
+      position={[0, PLAY.y + .0082, 0]}
+      rotation={[-Math.PI / 2, 0, Math.PI / 2]}
+      distanceFactor={mobile ? height / 1000 : .4}
+      pointerEvents="none"
+      portal={portal}
+      wrapperClass="pointer-events-none"
+      style={{ width: PLAY.w * 1000, height: PLAY.l * 1000 }}
+      className="overflow-hidden"
+    >
+      <section
+        aria-label="Game over"
+        className="flex size-full flex-col items-center justify-center border-[4px] border-[#e5878b]/65 bg-[#16070c]/65 px-10 text-center motion-safe:animate-[pinball-panel-rise_1200ms_cubic-bezier(0.22,1,0.36,1)_both]"
+      >
+        <div className="relative size-[430px] shrink-0 select-none motion-safe:animate-[line-rise_680ms_cubic-bezier(0.2,0.8,0.2,1)_both]">
+          <img
+            src={resultPortraitUrl}
+            alt=""
+            draggable={false}
+            className="size-full object-contain drop-shadow-[0_12px_22px_#400b18cc]"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 motion-safe:animate-[pinball-eye-blink_1s_steps(1,end)_infinite]"
+          >
+            <span className="pinball-result-eye left-[42.35%] top-[36.45%]" />
+            <span className="pinball-result-eye left-[59.85%] top-[37.04%]" />
+          </div>
+        </div>
+        <div role="status" className="mt-5 font-display text-[#fff3e9] [text-shadow:0_3px_8px_#21040a] motion-safe:animate-[line-rise_420ms_ease-out_220ms_both]">
+          <h2 className="pinball-result-title text-[34px] leading-tight tracking-[0.075em] text-[#ff858b]">YOU ARE THE LOSER</h2>
+          <p className="mt-3 text-[88px] font-black leading-none tabular-nums">
+            {score.toLocaleString()}
+            <span className="ml-3 text-[25px] uppercase tracking-[0.14em] text-[#ffe0d7]">points</span>
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={replay}
+          className="pointer-events-auto mt-10 inline-flex min-h-[116px] items-center justify-center gap-4 rounded-full bg-[#9f252c] px-10 font-display text-[36px] font-bold text-[#fff3ee] shadow-[0_7px_0_#58121e,0_12px_24px_#18090eb3] transition-colors hover:bg-[#b92e36] focus-visible:outline-4 focus-visible:outline-offset-4 focus-visible:outline-[#fff3ee] active:bg-[#801d25] motion-safe:animate-[line-rise_360ms_ease-out_300ms_both]"
+        >
+          <svg viewBox="0 0 24 24" className="h-9 w-9 fill-current" aria-hidden="true">
+            <path d="M8 5.5v13l11-6.5-11-6.5Z" />
+          </svg>
+          Play Again
+        </button>
+      </section>
+    </Html>
+  );
+}
+
 /** Kept mounted once opened, so the physics world is never torn down mid-frame. */
 export function PinballTable({ onExit, onReady, loadingId, active = true }: {
   onExit: () => void;
@@ -2321,6 +2385,7 @@ export function PinballTable({ onExit, onReady, loadingId, active = true }: {
   const [over, setOver] = useState(false);
   const [round, setRound] = useState(0);
   const best = useRef(0);
+  const resultLayer = useRef<HTMLDivElement>(null!);
   /** Phones get the bare playfield and a flat backglass instead of the cabinet. */
   const [coarse] = useState(() => typeof window !== "undefined"
     && window.matchMedia("(pointer: coarse)").matches);
@@ -2338,6 +2403,11 @@ export function PinballTable({ onExit, onReady, loadingId, active = true }: {
     if (!import.meta.env.DEV) return;
     (window as unknown as { __pinballLoseBall?: () => void }).__pinballLoseBall = loseBall;
   }, [loseBall]);
+
+  useEffect(() => {
+    const portrait = new Image();
+    portrait.src = resultPortraitUrl;
+  }, []);
 
   const replay = useCallback(() => {
     setScore(0);
@@ -2369,6 +2439,7 @@ export function PinballTable({ onExit, onReady, loadingId, active = true }: {
       )}
       <div className="relative min-h-0 flex-1">
       <Canvas
+        style={{ pointerEvents: over ? "none" : undefined }}
         shadows={coarse ? false : "percentage"}
         frameloop={active ? "always" : "never"}
         dpr={coarse ? [1, 1.25] : [1, 2]}
@@ -2415,10 +2486,12 @@ export function PinballTable({ onExit, onReady, loadingId, active = true }: {
           locked={over}
           onBallLost={loseBall}
         />
+        {over && <PinballResult score={score} replay={replay} portal={resultLayer} mobile={coarse} />}
 
         {!coarse && <BlurredBarFloor />}
       </Canvas>
 
+      <div ref={resultLayer} className="pointer-events-none absolute inset-0 z-[9]" />
       <div className="absolute right-3 top-3 z-10 flex gap-2">
         <MuteButton />
         <button
@@ -2432,7 +2505,7 @@ export function PinballTable({ onExit, onReady, loadingId, active = true }: {
       </div>
       </div>
 
-      {coarse && (
+      {coarse && !over && (
         <>
           <div className="pointer-events-none absolute inset-x-4 bottom-28 flex items-end justify-between">
             <ThumbKey code="ArrowLeft" label="Left flipper">
@@ -2454,38 +2527,6 @@ export function PinballTable({ onExit, onReady, loadingId, active = true }: {
         </>
       )}
 
-      {over && (
-        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
-          <div className="pointer-events-auto flex flex-col items-center gap-4 border border-white/15 bg-black/45 px-10 py-7 text-center backdrop-blur-[3px] [@media(pointer:coarse)]:backdrop-blur-none">
-            <p
-              className="text-3xl font-black uppercase leading-none tracking-[0.22em] text-[#ec3a2c]"
-              style={{
-                textShadow:
-                  "0 1px 0 #b31f14, 0 2px 0 #a51b11, 0 3px 0 #96170e, 0 4px 0 #86130b, 0 5px 0 #750f08, 0 8px 14px rgba(0,0,0,.65)",
-              }}
-            >
-              Game Over
-            </p>
-            <p className="text-5xl tabular-nums tracking-[0.04em] text-[#f4efe4]">
-              {score}
-              <span className="ml-2 font-display text-sm uppercase tracking-[0.2em] text-[#a8b6ab]">points</span>
-            </p>
-            <p className="font-display text-[11px] uppercase tracking-[0.24em] text-[#a8b6ab]">
-              {BALLS_PER_RUN} balls played
-            </p>
-            <button
-              type="button"
-              onClick={replay}
-              aria-label="Play again"
-              className="mt-1 flex h-16 w-16 items-center justify-center rounded-full bg-[#c8362b] text-[#fff3ee] shadow-[0_6px_0_#7e1f18,0_12px_24px_rgba(0,0,0,.45)] transition-transform duration-100 ease-out hover:bg-[#d13f33] active:translate-y-[3px] active:scale-[.94] active:shadow-[0_2px_0_#7e1f18,0_4px_10px_rgba(0,0,0,.4)]"
-            >
-              <svg viewBox="0 0 24 24" className="h-7 w-7 fill-current" aria-hidden="true">
-                <path d="M8 5.5v13l11-6.5-11-6.5Z" />
-              </svg>
-            </button>
-          </div>
-        </div>
-      )}
       <div className="sr-only">Score {score}. Balls remaining {balls}.</div>
       <div className="pointer-events-none absolute inset-0 flex flex-col justify-end p-4 sm:p-6">
         <div className="mx-auto mb-24 w-40">
