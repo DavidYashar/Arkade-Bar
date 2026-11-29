@@ -72,6 +72,12 @@ const BELL_R = 0.034;
 const BELL_BLINK_MS = 480;
 const BELL_BLINKS = 3;
 const BELL_BLINK_DUTY = 0.45;
+/**
+ * How close the ball has to be for a bell to answer. Wider than the surface contact
+ * (BELL_R + BALL_R = 47.5 mm) so the bell fires on the touch, and it fires again if
+ * the ball stays inside the ring, which is what stops a ball coming to rest on one.
+ */
+const BELL_REACH = BELL_R + BALL_R + 0.012;
 
 /**
  * The head of the table: a semicircle from the left rail round to the lane divider.
@@ -1073,12 +1079,12 @@ function Pinball({
   const acc = useRef(0);
   const events = useRef<RAPIER.EventQueue | null>(null);
   const scoring = useRef<Record<number, number>>({});
-  const bumperAt = useRef(new Map<number, { x: number; z: number }>()).current;
-  const bumperHandles = useRef(new Map<number, number>());
   const slingSides = useRef(new Map<number, number>());
   /** Cooldown per slingshot side and per chevron, so one pass cannot fire twice. */
   const stalled = useRef(0);
   const slingCooldown = useRef<Record<number, number>>({});
+  /** Cooldown per bell, so a ball resting in the ring is kicked out, not machine-gunned. */
+  const bellCooldown = useRef<Record<number, number>>({});
   const arrowCooldown = useRef<Record<number, number>>({});
   const lastVel = useRef({ x: 0, z: 0 });
   const [ready, setReady] = useState(false);
@@ -1198,19 +1204,16 @@ function Pinball({
         }
       }
 
-      // Bumpers: one collider each, from the shared list.
-      bumperAt.clear();
+      // Bumpers: solid, but they score and kick by their ring rather than by the
+      // contact, so the collider only carries the artwork's shape. Restitution stays
+      // modest because the ring answers before the ball reaches the surface.
       BUMPERS.forEach((b) => {
-        const z = M(b.dz);
-        const c = w.createCollider(
+        w.createCollider(
           RAPIER.ColliderDesc.ball(BELL_R)
-            .setTranslation(b.x, PLAY.y + 0.034, z)
+            .setTranslation(b.x, PLAY.y + 0.034, M(b.dz))
             .setFriction(0.02)
-            .setRestitution(0.9),
+            .setRestitution(0.5),
         );
-        scoring.current[c.handle] = b.value;
-        bumperAt.set(c.handle, { x: b.x, z });
-        bumperHandles.current.set(c.handle, BUMPERS.indexOf(b));
       });
 
       // Drop targets: a diamond of six in the middle of the field.
@@ -1384,7 +1387,6 @@ function Pinball({
           mode: mode.current,
           held: shared.plungerHeld,
           slingKicks: shared.slingKicks,
-          bumperMap: bumperAt.size,
           slingMap: slingSides.current.size,
           bumperKicks: shared.bumperKicks,
           bellLevel: { ...shared.bellLevel },
@@ -1494,6 +1496,57 @@ function Pinball({
     onCharge(0);
   }, [onCharge]);
 
+  /**
+   * The bells answer on the ring, tested every physics step rather than every frame.
+   * A ball at full speed covers 22 mm in a step against a 60 mm ring, so it cannot be
+   * stepped over, and because the test repeats the ball cannot come to rest on a bell:
+   * if it stays inside the ring it is kicked again as soon as the cooldown allows.
+   */
+  const strikeBells = useCallback((ball: RAPIER.RigidBody) => {
+    const now = performance.now();
+    const t = ball.translation();
+
+    BUMPERS.forEach((b, index) => {
+      if (now < (bellCooldown.current[index] ?? 0)) return;
+      const bz = M(b.dz);
+      const dx = t.x - b.x;
+      const dz = t.z - bz;
+      const distance = Math.hypot(dx, dz);
+      if (distance > BELL_REACH) return;
+      bellCooldown.current[index] = now + 200;
+
+      shared.bumperKicks += 1;
+      shared.flash[index] = now;
+      audio.bell(index);
+
+      // Scored at the chain it was struck on, then the chain advances.
+      shared.score += b.value * (1 + shared.combo);
+      shared.onScore?.(shared.score);
+      shared.combo = Math.min(6, shared.combo + 1);
+      shared.comboAt = now;
+      shared.onCombo?.(shared.combo);
+      audio.chain(shared.combo);
+
+      // Radial, with a fallback when the ball is dead centre so it never sits there.
+      const dir =
+        distance > 0.004
+          ? { x: dx / distance, z: dz / distance }
+          : { x: 0.6, z: t.z >= bz ? 0.8 : -0.8 };
+
+      // Clear the bell before the kick: inside the collider the solver would spend the
+      // impulse pushing the ball back out instead.
+      const clear = BELL_R + BALL_R + 0.012;
+      ball.setTranslation(
+        { x: b.x + dir.x * clear, y: PLAY.y + BALL_R + 0.002, z: bz + dir.z * clear },
+        true,
+      );
+      const v = ball.linvel();
+      const incoming = Math.hypot(v.x, v.z);
+      const outSpeed = Math.min(MAX_SPEED, Math.max(3.2, incoming * 0.85 + 2.4));
+      ball.setLinvel({ x: dir.x * outSpeed, y: 0.2, z: dir.z * outSpeed }, true);
+    });
+  }, []);
+
   useFrame((_, delta) => {
     if (!activeRef.current) return;
     const w = world.current;
@@ -1559,7 +1612,10 @@ function Pinball({
     try {
       while (acc.current >= w.timestep && steps < 12) {
         w.step(queue);
-        if (mode.current === "play") shooterGate.current?.step(ball);
+        if (mode.current === "play") {
+          shooterGate.current?.step(ball);
+          strikeBells(ball);
+        }
         acc.current -= w.timestep;
         steps += 1;
       }
@@ -1604,49 +1660,6 @@ function Pinball({
             true,
           );
           ball.setLinvel({ x: vx, y: 0.15, z: vz }, true);
-        }
-
-        // A bumper does not just bounce the ball, it fires it away. This is the one
-        // place a bumper is scored: the collider cannot be missed, where the wider
-        // proximity ring could be stepped over by a fast ball between two frames.
-        const bumper = bumperAt.get(h1) ?? bumperAt.get(h2);
-        if (bumper) {
-          shared.bumperKicks += 1;
-          const id = bumperHandles.current.get(h1) ?? bumperHandles.current.get(h2);
-          const now = performance.now();
-          if (id !== undefined) {
-            shared.flash[id] = now;
-            audio.bell(id);
-          }
-
-          shared.combo = Math.min(6, shared.combo + 1);
-          shared.comboAt = now;
-          shared.onCombo?.(shared.combo);
-          audio.chain(shared.combo);
-
-          const t = ball.translation();
-          const dx = t.x - bumper.x;
-          const dz = t.z - bumper.z;
-          const distance = Math.hypot(dx, dz);
-          // Directly above the centre there is no radial direction to use, so fall
-          // back to a fixed one; otherwise the ball just sits there.
-          const dir =
-            distance > 0.004
-              ? { x: dx / distance, z: dz / distance }
-              : { x: 0.6, z: t.z >= bumper.z ? 0.8 : -0.8 };
-
-          // Put the ball just clear of the bell before kicking: inside the collider
-          // the solver would spend the impulse pushing it back out.
-          const clear = BELL_R + BALL_R + 0.002;
-          ball.setTranslation(
-            { x: bumper.x + dir.x * clear, y: PLAY.y + BALL_R + 0.002, z: bumper.z + dir.z * clear },
-            true,
-          );
-
-          const v = ball.linvel();
-          const incoming = Math.hypot(v.x, v.z);
-          const outSpeed = Math.min(MAX_SPEED, Math.max(3.2, incoming * 0.85 + 2.2));
-          ball.setLinvel({ x: dir.x * outSpeed, y: 0.2, z: dir.z * outSpeed }, true);
         }
       });
     }
