@@ -220,6 +220,8 @@ const shared = {
   flash: {} as Record<number, number>,
   /** Bumper index -> how lit it is this frame, for the probe. */
   bellLevel: {} as Record<number, number>,
+  /** Arrow index -> when it last fired a ball, for its flash. */
+  arrowHit: {} as Record<number, number>,
   charge: 0,
   plungerHeld: false,
   liftY: PLAY.y + .008,
@@ -882,50 +884,75 @@ const ARROW_ROWS = [
 const ARROW_STEP_MS = 200;
 const ARROW_LIT_MS = 260;
 
+/** A ball over an arrow is fired at the wall that arrow points at. */
+const ARROW_REACH = 0.055;
+const ARROW_COOLDOWN_MS = 420;
+const ARROW_SHOT_SPEED = 4.4;
+
+type SideArrowSpot = {
+  index: number;
+  x: number;
+  z: number;
+  y: number;
+  rot: number;
+  scale: number;
+  colour: string;
+  shade: string;
+  /** Where the arrow points: the middle of the wall it aims at. */
+  toX: number;
+  toZ: number;
+};
+
+/** Every arrow a side, measured off its plate. The artwork and the physics share this. */
+function sideArrowSpots(): SideArrowSpot[] {
+  const gap = 0.06;   // the tail sits clear of the plate's edge
+
+  return ARROW_ROWS.flatMap((row) =>
+    ARROW_SIZES.map((factor, i) => {
+      const from = slingPlacement(row.side);
+      const dx = row.to.x - from.x;
+      const dz = row.to.z - from.z;
+      const length = Math.hypot(dx, dz);
+      const ux = dx / length;
+      const uz = dz / length;
+
+      const scale = ARROW_SCALE * factor;
+      const first = gap + 0.03 * ARROW_SCALE;
+      const last = length - 0.424 * ARROW_SCALE - 0.008;
+      const along = first + ((last - first) / 8) * i;
+
+      return {
+        index: row.side > 0 ? i : ARROW_SIZES.length + i,
+        x: from.x + ux * along,
+        z: from.z + uz * along,
+        y: PLAY.y + 0.0088 + row.lift,
+        rot: -Math.atan2(uz, ux),
+        scale,
+        colour: row.colour,
+        shade: row.shade,
+        toX: row.to.x,
+        toZ: row.to.z,
+      };
+    }),
+  );
+}
+
+const SIDE_ARROWS = sideArrowSpots();
+
 function SideArrows() {
   const outer = useMemo(() => polyGeometry(ARROW_OUTER), []);
   const face = useMemo(() => polyGeometry(ARROW_FACE), []);
   const faces = useRef<(THREE.MeshBasicMaterial | null)[]>([]);
   const rims = useRef<(THREE.MeshBasicMaterial | null)[]>([]);
-
-  const arrows = useMemo(() => {
-    const gap = 0.06;   // the tail sits clear of the plate's edge
-
-    return ARROW_ROWS.flatMap((row) =>
-      ARROW_SIZES.map((factor, i) => {
-        const from = slingPlacement(row.side);
-        const dx = row.to.x - from.x;
-        const dz = row.to.z - from.z;
-        const length = Math.hypot(dx, dz);
-        const ux = dx / length;
-        const uz = dz / length;
-        const rot = -Math.atan2(uz, ux);
-
-        const scale = ARROW_SCALE * factor;
-        const first = gap + 0.03 * ARROW_SCALE;
-        const last = length - 0.424 * ARROW_SCALE - 0.008;
-        const along = first + ((last - first) / 8) * i;
-
-        return {
-          key: `${row.side}:${i}`,
-          index: row.side > 0 ? i : ARROW_SIZES.length + i,
-          scale,
-          x: from.x + ux * along,
-          z: from.z + uz * along,
-          y: PLAY.y + 0.0088 + row.lift,
-          rot,
-          colour: row.colour,
-          shade: row.shade,
-        };
-      }),
-    );
-  }, []);
+  const arrows = useMemo(() => sideArrowSpots(), []);
 
   useFrame(() => {
     const now = performance.now();
     const cycle = ARROW_STEP_MS * arrows.length;
     arrows.forEach(({ index }) => {
-      const lit = (now - index * ARROW_STEP_MS + cycle) % cycle < ARROW_LIT_MS;
+      // A shot arrow burns bright for a moment, on top of the chase.
+      const struck = now - (shared.arrowHit[index] ?? 0) < 220;
+      const lit = struck || (now - index * ARROW_STEP_MS + cycle) % cycle < ARROW_LIT_MS;
       const rim = rims.current[index];
       const fill = faces.current[index];
       if (rim) rim.opacity = lit ? 1 : 0.22;
@@ -935,8 +962,8 @@ function SideArrows() {
 
   return (
     <group>
-      {arrows.map(({ key, index, scale, x, z, y, rot, colour, shade }) => (
-        <group key={key} position={[x, y, z]} scale={scale}>
+      {arrows.map(({ index, scale, x, z, y, rot, colour, shade }) => (
+        <group key={index} position={[x, y, z]} scale={scale}>
           <mesh geometry={outer} rotation={[-Math.PI / 2, 0, rot]}>
             <meshBasicMaterial
               ref={(material) => { rims.current[index] = material; }}
@@ -1233,6 +1260,8 @@ function Pinball({
   const slingCooldown = useRef<Record<number, number>>({});
   /** Cooldown per bell, so a ball resting in the ring is kicked out, not machine-gunned. */
   const bellCooldown = useRef<Record<number, number>>({});
+  /** Cooldown per side arrow, so one pass fires once. */
+  const sideArrowCooldown = useRef<Record<number, number>>({});
   const arrowCooldown = useRef<Record<number, number>>({});
   const lastVel = useRef({ x: 0, z: 0 });
   const [ready, setReady] = useState(false);
@@ -1697,6 +1726,34 @@ function Pinball({
     });
   }, []);
 
+  /**
+   * An arrow fires the ball at the middle of the wall it points at: the two rows cross
+   * the field, so the left pair sends it to the right rail and the right pair to the
+   * left. Aimed rather than nudged, and tested per physics step so a fast ball cannot
+   * cross an arrow between two frames.
+   */
+  const strikeArrows = useCallback((ball: RAPIER.RigidBody) => {
+    const now = performance.now();
+    const t = ball.translation();
+
+    for (const arrow of SIDE_ARROWS) {
+      if (now < (sideArrowCooldown.current[arrow.index] ?? 0)) continue;
+      if (Math.hypot(t.x - arrow.x, t.z - arrow.z) > ARROW_REACH) continue;
+      sideArrowCooldown.current[arrow.index] = now + ARROW_COOLDOWN_MS;
+
+      const dx = arrow.toX - t.x;
+      const dz = arrow.toZ - t.z;
+      const length = Math.hypot(dx, dz) || 1;
+      ball.setLinvel(
+        { x: (dx / length) * ARROW_SHOT_SPEED, y: 0.12, z: (dz / length) * ARROW_SHOT_SPEED },
+        true,
+      );
+
+      shared.arrowHit[arrow.index] = now;
+      audio.impact(0.6);
+    }
+  }, []);
+
   useFrame((_, delta) => {
     if (!activeRef.current) return;
     const w = world.current;
@@ -1765,6 +1822,7 @@ function Pinball({
         if (mode.current === "play") {
           shooterGate.current?.step(ball);
           strikeBells(ball);
+          strikeArrows(ball);
         }
         acc.current -= w.timestep;
         steps += 1;
