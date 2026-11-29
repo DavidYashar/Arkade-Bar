@@ -861,6 +861,8 @@ function polyGeometry(points: [number, number][]) {
 
 /** One arrow each side: the size that fills the old footprint. */
 const ARROW_SCALE = 0.068;
+/** Two a side, the one further up the row a touch smaller than the one at the plate. */
+const ARROW_SIZES = [1, 0.82];
 
 /**
  * Each row leaves a slingshot plate at its outer edge and crosses to the middle of the
@@ -874,8 +876,8 @@ const ARROW_ROWS = [
 ];
 
 /**
- * The two arrows run as a chase: the left leads, the right follows, 200 ms behind, so
- * they never switch together.
+ * The arrows run as a chase: the one nearest the plate first, then the smaller one above
+ * it, the left row leading the right, 200 ms apart.
  */
 const ARROW_STEP_MS = 200;
 const ARROW_LIT_MS = 260;
@@ -889,27 +891,34 @@ function SideArrows() {
   const arrows = useMemo(() => {
     const gap = 0.06;   // the tail sits clear of the plate's edge
 
-    return ARROW_ROWS.map((row, index) => {
-      const from = slingPlacement(row.side);
-      const dx = row.to.x - from.x;
-      const dz = row.to.z - from.z;
-      const length = Math.hypot(dx, dz);
-      const ux = dx / length;
-      const uz = dz / length;
-      const rot = -Math.atan2(uz, ux);
-      const along = gap + 0.03 * ARROW_SCALE;
+    return ARROW_ROWS.flatMap((row) =>
+      ARROW_SIZES.map((factor, i) => {
+        const from = slingPlacement(row.side);
+        const dx = row.to.x - from.x;
+        const dz = row.to.z - from.z;
+        const length = Math.hypot(dx, dz);
+        const ux = dx / length;
+        const uz = dz / length;
+        const rot = -Math.atan2(uz, ux);
 
-      return {
-        key: `${row.side}:${index}`,
-        index,
-        x: from.x + ux * along,
-        z: from.z + uz * along,
-        y: PLAY.y + 0.0088 + row.lift,
-        rot,
-        colour: row.colour,
-        shade: row.shade,
-      };
-    });
+        const scale = ARROW_SCALE * factor;
+        const first = gap + 0.03 * ARROW_SCALE;
+        const last = length - 0.424 * ARROW_SCALE - 0.008;
+        const along = first + ((last - first) / 4) * i;
+
+        return {
+          key: `${row.side}:${i}`,
+          index: row.side > 0 ? i : ARROW_SIZES.length + i,
+          scale,
+          x: from.x + ux * along,
+          z: from.z + uz * along,
+          y: PLAY.y + 0.0088 + row.lift,
+          rot,
+          colour: row.colour,
+          shade: row.shade,
+        };
+      }),
+    );
   }, []);
 
   useFrame(() => {
@@ -926,8 +935,8 @@ function SideArrows() {
 
   return (
     <group>
-      {arrows.map(({ key, index, x, z, y, rot, colour, shade }) => (
-        <group key={key} position={[x, y, z]} scale={ARROW_SCALE}>
+      {arrows.map(({ key, index, scale, x, z, y, rot, colour, shade }) => (
+        <group key={key} position={[x, y, z]} scale={scale}>
           <mesh geometry={outer} rotation={[-Math.PI / 2, 0, rot]}>
             <meshBasicMaterial
               ref={(material) => { rims.current[index] = material; }}
