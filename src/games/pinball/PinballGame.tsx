@@ -823,6 +823,46 @@ function TopArrows() {
 const WALL_MID_Z = HALF_W - 0.024;
 
 /**
+ * The chevron is traced from the supplied artwork, not drawn by eye: the silhouette was
+ * walked off the bitmap, simplified to eight points, and the face is that same outline
+ * offset inward by a uniform rim. Points point along +x, unit width across the arms.
+ */
+const ARROW_OUTER: [number, number][] = [
+  [+0.4240, -0.0066],
+  [-0.0628, +0.4978],
+  [-0.4240, +0.5000],
+  [+0.0584, +0.0000],
+  [-0.3800, -0.4427],
+  [-0.4240, -0.5000],
+  [-0.0672, -0.5000],
+  [+0.4218, -0.0088],
+];
+
+const ARROW_FACE: [number, number][] = [
+  [+0.3539, -0.0060],
+  [-0.0841, +0.4479],
+  [-0.3056, +0.4493],
+  [+0.1283, -0.0005],
+  [-0.3422, -0.4757],
+  [-0.3225, -0.4500],
+  [-0.0880, -0.4500],
+  [+0.3864, +0.0265],
+];
+
+function polyGeometry(points: [number, number][]) {
+  const shape = new THREE.Shape();
+  points.forEach(([x, y], i) => {
+    if (i === 0) shape.moveTo(x, y);
+    else shape.lineTo(x, y);
+  });
+  shape.closePath();
+  return new THREE.ShapeGeometry(shape);
+}
+
+/** One arrow each side: the size that fills the old footprint. */
+const ARROW_SCALE = 0.068;
+
+/**
  * Each row leaves a slingshot plate at its outer edge and crosses to the middle of the
  * opposite wall, so the two rows read as one X on the field. The lift is there because
  * they meet in the middle: a millimetre of separation keeps the crossing from fighting
@@ -834,25 +874,22 @@ const ARROW_ROWS = [
 ];
 
 /**
- * The chevrons run as a chase rather than a chorus: the chevron nearest each plate
- * lights first, then the one above it, and the left row leads the right, 200 ms apart,
- * so at no moment do all four switch together.
+ * The two arrows run as a chase: the left leads, the right follows, 200 ms behind, so
+ * they never switch together.
  */
 const ARROW_STEP_MS = 200;
 const ARROW_LIT_MS = 260;
 
 function SideArrows() {
-  const geometry = useMemo(() => chevronGeometry(), []);
+  const outer = useMemo(() => polyGeometry(ARROW_OUTER), []);
+  const face = useMemo(() => polyGeometry(ARROW_FACE), []);
   const faces = useRef<(THREE.MeshBasicMaterial | null)[]>([]);
-  const shadows = useRef<(THREE.MeshBasicMaterial | null)[]>([]);
-  const SCALE = 0.85;
-  const TAIL_LEN = 0.03 * SCALE;
-  const TIP_LEN = 0.034 * SCALE;
+  const rims = useRef<(THREE.MeshBasicMaterial | null)[]>([]);
 
   const arrows = useMemo(() => {
     const gap = 0.06;   // the tail sits clear of the plate's edge
 
-    return ARROW_ROWS.flatMap((row) => {
+    return ARROW_ROWS.map((row, index) => {
       const from = slingPlacement(row.side);
       const dx = row.to.x - from.x;
       const dz = row.to.z - from.z;
@@ -860,60 +897,49 @@ function SideArrows() {
       const ux = dx / length;
       const uz = dz / length;
       const rot = -Math.atan2(uz, ux);
-      const first = gap + TAIL_LEN;
-      const last = length - TIP_LEN - 0.008;
-      // Half the spacing each row would need to reach the far wall, so the three sit
-      // as a tight group off the plate's edge instead of strung across the field.
-      const pitch = (last - first) / 4;
+      const along = gap + 0.03 * ARROW_SCALE;
 
-      // Two chevrons a row: the tail at the plate's edge and its follower, at the pitch
-      // the three of them used to keep.
-      return [0, 1].map((i) => {
-        const along = first + pitch * i;
-        return {
-          key: `${row.side}:${i}`,
-          x: from.x + ux * along,
-          z: from.z + uz * along,
-          y: PLAY.y + 0.0088 + row.lift,
-          rot,
-          colour: row.colour,
-          shade: row.shade,
-        };
-      });
+      return {
+        key: `${row.side}:${index}`,
+        index,
+        x: from.x + ux * along,
+        z: from.z + uz * along,
+        y: PLAY.y + 0.0088 + row.lift,
+        rot,
+        colour: row.colour,
+        shade: row.shade,
+      };
     });
-  }, [TAIL_LEN, TIP_LEN]);
+  }, []);
 
   useFrame(() => {
-    // Built left row first, so the flat array is already the order the chase runs in.
     const now = performance.now();
-    const cycle = ARROW_STEP_MS * 4;
-    const litAt = (index: number) => (now - index * ARROW_STEP_MS + cycle) % cycle < ARROW_LIT_MS;
-
-    faces.current.forEach((material, index) => {
-      if (material) material.opacity = litAt(index) ? 1 : 0.16;
-    });
-    shadows.current.forEach((material, index) => {
-      if (material) material.opacity = litAt(index) ? 0.9 : 0.2;
+    const cycle = ARROW_STEP_MS * arrows.length;
+    arrows.forEach(({ index }) => {
+      const lit = (now - index * ARROW_STEP_MS + cycle) % cycle < ARROW_LIT_MS;
+      const rim = rims.current[index];
+      const fill = faces.current[index];
+      if (rim) rim.opacity = lit ? 1 : 0.22;
+      if (fill) fill.opacity = lit ? 1 : 0.16;
     });
   });
 
   return (
     <group>
-      {arrows.map(({ key, x, z, y, rot, colour, shade }, index) => (
-        <group key={key} position={[x, y, z]} scale={SCALE}>
-          {/* The darker offset reads as the raised edge in the artwork. */}
-          <mesh geometry={geometry} position={[0.004, -0.0004, 0.006]} rotation={[-Math.PI / 2, 0, rot]}>
+      {arrows.map(({ key, index, x, z, y, rot, colour, shade }) => (
+        <group key={key} position={[x, y, z]} scale={ARROW_SCALE}>
+          <mesh geometry={outer} rotation={[-Math.PI / 2, 0, rot]}>
             <meshBasicMaterial
-              ref={(material) => { shadows.current[index] = material; }}
+              ref={(material) => { rims.current[index] = material; }}
               color={shade}
               transparent
-              opacity={0.9}
+              opacity={1}
               toneMapped={false}
               side={THREE.DoubleSide}
               depthWrite={false}
             />
           </mesh>
-          <mesh geometry={geometry} rotation={[-Math.PI / 2, 0, rot]}>
+          <mesh geometry={face} position={[0, 0.00015, 0]} rotation={[-Math.PI / 2, 0, rot]}>
             <meshBasicMaterial
               ref={(material) => { faces.current[index] = material; }}
               color={colour}
