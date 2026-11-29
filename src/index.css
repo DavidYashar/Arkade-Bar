@@ -132,3 +132,227 @@ body {
     animation: none;
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .endwall {
+    animation: none;
+  }
+}
+
+/* The way back into a finished set of darts: a green disc set on the board
+   itself, where the eye already is, in the board's own green. */
+.darts-again {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 116px;
+  height: 116px;
+  border-radius: 9999px;
+  border: 1px solid rgb(150 214 170 / 0.55);
+  background:
+    radial-gradient(120% 120% at 32% 22%, #53b06d 0%, #2e8c4c 46%, #1f6336 100%);
+  color: #f2fbf4;
+  font-family: 'Arial Black', Haettenschweiler, Impact, system-ui, sans-serif;
+  cursor: pointer;
+  transform: translate(-50%, -50%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.35),
+    inset 0 -10px 18px rgb(0 0 0 / 0.32),
+    0 5px 0 #163f24,
+    0 12px 22px rgb(0 0 0 / 0.5);
+  transition: transform 90ms ease, box-shadow 90ms ease, background 160ms ease, filter 160ms ease;
+}
+.darts-again:hover {
+  filter: brightness(1.08);
+  transform: translate(-50%, -52%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.4),
+    inset 0 -10px 18px rgb(0 0 0 / 0.32),
+    0 6px 0 #163f24,
+    0 14px 24px rgb(0 0 0 / 0.52);
+}
+.darts-again:active {
+  transform: translate(-50%, -48%);
+  box-shadow:
+    inset 0 2px 12px rgb(0 0 0 / 0.45),
+    inset 0 1px 0 rgb(255 255 255 / 0.2),
+    0 1px 0 #163f24,
+    0 5px 10px rgb(0 0 0 / 0.45);
+}
+.darts-again:focus-visible {
+  outline: 2px solid #cfeeda;
+  outline-offset: 3px;
+}
+
+/* The brick blitz end panel: the wall the player lost to, built from the game's
+   own masonry. Iron lettering and one glass brick for the way back in. */
+/* The panel lies in the table's own plane. The play camera sits at
+   [2.96, 4.3, 0] looking at the bed, which is 49.8 degrees above the felt, so
+   the felt reads as rotateX(40deg). The wall takes the same angle. */
+.endwall-tilt {
+  perspective: 1200px;
+  perspective-origin: 50% 46%;
+}
+
+@keyframes endwall-drop {
+  from {
+    opacity: 0;
+    transform: rotateX(40deg) translateY(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: rotateX(40deg) translateY(0);
+  }
+}
+
+.endwall {
+  position: relative;
+  overflow: hidden;
+  /* Focus moves here so a keyboard player starts inside the dialog. The panel is
+     not a control, so it does not wear a ring; the brick inside has its own. */
+  outline: none;
+  transform: rotateX(40deg);
+  animation: endwall-drop 340ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  max-width: min(92vw, 486px);
+  min-width: min(88vw, 420px);
+  border: 2px solid #0b0806;
+  border-radius: 6px;
+  background: #17110d;
+  box-shadow:
+    0 26px 60px rgb(0 0 0 / 0.65),
+    0 2px 0 rgb(255 255 255 / 0.06),
+    inset 0 0 0 2px rgb(0 0 0 / 0.45);
+}
+
+.endwall-masonry {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 5px;
+  overflow: hidden;
+}
+
+.endwall-row {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 5px;
+  height: 30px;
+}
+.endwall-row:nth-child(even) {
+  margin-left: -37px;
+}
+
+.endwall-brick {
+  flex: 0 0 70px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.07), rgb(0 0 0 / 0.2)), var(--brick, #4a352c);
+  box-shadow:
+    inset 1px 1px 0 rgb(255 255 255 / 0.08),
+    inset -1px -2px 2px rgb(0 0 0 / 0.4);
+}
+.endwall-brick[data-shade='1'] { --brick: #553a2c; }
+.endwall-brick[data-shade='2'] { --brick: #42302a; }
+.endwall-brick[data-shade='3'] { --brick: #5d4033; }
+.endwall-brick[data-shade='4'] { --brick: #3d2d27; }
+
+/* The stone sits back under the type, so the iron always has something dark to
+   read against, and the mortar at the edges fades into the room. */
+.endwall::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(120% 90% at 50% 42%, rgb(6 4 3 / 0.62) 0%, rgb(6 4 3 / 0.28) 45%, transparent 75%),
+    radial-gradient(140% 120% at 50% 120%, rgb(0 0 0 / 0.5), transparent 60%);
+}
+
+.endwall-face {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 26px;
+  padding: 46px 42px 40px;
+}
+
+.endwall-iron {
+  margin: 0;
+  font-family: 'Arial Black', Haettenschweiler, Impact, system-ui, sans-serif;
+  font-weight: 900;
+  font-size: clamp(30px, 7.2vw, 44px);
+  line-height: 0.94;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  background: linear-gradient(180deg, #eaf1f3 0%, #b3bdc2 28%, #8a949a 50%, #c6cfd3 70%, #98a2a8 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 2px 0 rgb(0 0 0 / 0.6)) drop-shadow(0 0 2px rgb(0 0 0 / 0.5));
+}
+
+/* The one piece of glass on this screen: the way back into the game. */
+.endwall-glass {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 220px;
+  min-height: 76px;
+  padding: 0 28px;
+  border: 1px solid rgb(214 238 240 / 0.45);
+  border-radius: 4px;
+  background:
+    linear-gradient(168deg, rgb(232 252 252 / 0.42) 0%, rgb(178 216 220 / 0.2) 34%, rgb(96 132 138 / 0.22) 62%, rgb(52 78 84 / 0.34) 100%);
+  color: #f2fbfb;
+  font-family: 'Arial Black', Haettenschweiler, Impact, system-ui, sans-serif;
+  font-size: 13px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transform: translateY(0);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.55),
+    inset 0 -8px 14px rgb(0 0 0 / 0.38),
+    0 6px 0 #10191a,
+    0 12px 20px rgb(0 0 0 / 0.45);
+  transition: transform 90ms ease, box-shadow 90ms ease, background 160ms ease;
+}
+.endwall-glass::before {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  border-radius: 3px;
+  pointer-events: none;
+  background: linear-gradient(118deg, rgb(255 255 255 / 0.4) 0%, rgb(255 255 255 / 0.08) 36%, transparent 58%);
+}
+.endwall-glass:hover {
+  transform: translateY(-1px);
+  background:
+    linear-gradient(160deg, rgb(228 250 250 / 0.36) 0%, rgb(164 204 210 / 0.18) 46%, rgb(74 106 112 / 0.32) 100%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.6),
+    inset 0 -8px 14px rgb(0 0 0 / 0.38),
+    0 7px 0 #10191a,
+    0 14px 22px rgb(0 0 0 / 0.48);
+}
+/* Pushed into its mortar bed, like the keys on the table. */
+.endwall-glass:active {
+  transform: translateY(5px);
+  background:
+    linear-gradient(160deg, rgb(190 226 228 / 0.26) 0%, rgb(132 172 178 / 0.14) 46%, rgb(56 84 90 / 0.3) 100%);
+  box-shadow:
+    inset 0 2px 12px rgb(0 0 0 / 0.5),
+    inset 0 1px 0 rgb(255 255 255 / 0.22),
+    0 1px 0 #10191a,
+    0 5px 10px rgb(0 0 0 / 0.42);
+}
+.endwall-glass:focus-visible {
+  outline: 2px solid rgb(206 232 234 / 0.8);
+  outline-offset: 3px;
+}
+

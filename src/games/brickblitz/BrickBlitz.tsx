@@ -16,6 +16,7 @@ import { drawLcdBacklight, drawLcdDigits, lcdInk } from "@/arcade/lcd";
 import { makeBallTexture, makeShadowTexture } from './ball-skin';
 import { makeBrickTextures } from './brick-skins';
 import { makeWoodTextures } from './wood';
+import { EndWall } from './EndWall';
 
 /**
  * Brick Blitz on a billiard table.
@@ -188,6 +189,12 @@ const MIN_SPEED = 3;
 const MAX_SPEED = 7;
 
 const HANDLER_X = 0.86;
+/**
+ * A side cushion never sends the ball back with less than this share of its
+ * speed along the table. Without it a ball can arrive almost parallel to the
+ * cushion and shuttle left and right at full speed, never coming back down.
+ */
+const SIDE_MIN_X = 0.35;
 const HANDLER_Y = FELT_TOP + 0.032;
 const HANDLER_HALF = 0.23;
 
@@ -508,29 +515,21 @@ function Handler() {
       shared.handlerZ = THREE.MathUtils.clamp(hit.z, -limit, limit);
     };
 
-    const onDown = (event: PointerEvent) => {
+    const onDown = () => {
+      // The room's audio needs a gesture from the player. There is nothing else
+      // on the click: the ball is put in play by the table itself, and the
+      // handler only ever bounces it back.
       void brickAudio.unlock();
-      (window as unknown as { __brick?: () => unknown }).__brick = () => brickAudio.report;
-      (window as unknown as { __brickAnalyser?: () => unknown }).__brickAnalyser = () =>
-        brickAudio.analyse();
-      (window as unknown as { __brickPlay?: (k: string) => void }).__brickPlay = (k) =>
-        brickAudio.brick(k as never, false);
-      if (!aim(event)) return;
-      const ball = shared.ballBody;
-      if (!ball) return;
-
-      const spawnX = HANDLER_X - 0.14;
-      const spawnZ = shared.handlerZ;
-      ball.setTranslation({ x: spawnX, y: FELT_TOP + BALL_R, z: spawnZ }, true);
-      ball.setLinvel({ x: 0, y: 0, z: 0 }, true);
-
-      const lean = THREE.MathUtils.clamp((hit.z / (BED.d / 2)) * 1.05, -0.92, 0.92);
-      const scale = 1 / Math.hypot(1, lean);
-      brickAudio.serve();
-      ball.setLinvel(
-        { x: -scale * BALL_SPEED, y: 0, z: lean * scale * BALL_SPEED },
-        true,
-      );
+      if (import.meta.env.DEV) {
+        const w = window as unknown as {
+          __brick?: () => unknown;
+          __brickAnalyser?: () => unknown;
+          __brickPlay?: (kind: string) => void;
+        };
+        w.__brick = () => brickAudio.report;
+        w.__brickAnalyser = () => brickAudio.analyse();
+        w.__brickPlay = (kind) => brickAudio.brick(kind as never, false);
+      }
     };
 
     element.addEventListener("pointermove", onMove);
@@ -604,6 +603,8 @@ function Physics({
   const brickForCollider = useRef(new Map<number, number>());
   const boostByHandle = useRef(new Map<number, number>());
   const incoming = useRef(0);
+  /** The two long cushions, which get the minimum-angle rule on the rebound. */
+  const sideWalls = useRef(new Set<number>());
   const acc = useRef(0);
   const events = useRef<RAPIER.EventQueue | null>(null);
   const hitRef = useRef(onHit);
@@ -641,10 +642,13 @@ function Physics({
             .setRestitution(0.92),
         );
         boostByHandle.current.set(collider.handle, CUSHION_BOOST);
+        return collider.handle;
       };
 
-      wall(BED.w / 2, 0.05, 0.02, 0, BED.y + 0.05, BED.d / 2 + 0.02);
-      wall(BED.w / 2, 0.05, 0.02, 0, BED.y + 0.05, -(BED.d / 2 + 0.02));
+      // The two long cushions: these are the ones that can trap a ball rolling
+      // along them, so they are the ones that get the angle rule.
+      sideWalls.current.add(wall(BED.w / 2, 0.05, 0.02, 0, BED.y + 0.05, BED.d / 2 + 0.02));
+      sideWalls.current.add(wall(BED.w / 2, 0.05, 0.02, 0, BED.y + 0.05, -(BED.d / 2 + 0.02)));
       wall(0.02, 0.05, BED.d / 2, BED.w / 2 + 0.02, BED.y + 0.05, 0);
       wall(0.02, 0.05, BED.d / 2, -(BED.w / 2 + 0.02), BED.y + 0.05, 0);
 
@@ -680,6 +684,9 @@ function Physics({
         ballBody,
       );
       ballCollider.current = ball.handle;
+      if (import.meta.env.DEV) {
+        (window as unknown as { __brickBall?: unknown }).__brickBall = ballBody;
+      }
 
       ballBody.setLinvel({ x: -BALL_SPEED, y: 0, z: -0.4 }, true);
 
@@ -789,6 +796,23 @@ function Physics({
               const target = Math.min(MAX_SPEED, Math.max(MIN_SPEED, incoming.current * boost));
               const k = target / speed;
               b.setLinvel({ x: v.x * k, y: v.y, z: v.z * k }, true);
+            }
+          }
+
+          // A long cushion always sends the ball back across the table. However
+          // flat it arrived, the rebound keeps at least SIDE_MIN_X of the speed
+          // along x, so a ball cannot shuttle left and right and never come down.
+          if (sideWalls.current.has(other)) {
+            const v = b.linvel();
+            const speed = Math.hypot(v.x, v.z);
+            if (speed > 0.02) {
+              const wantX = speed * SIDE_MIN_X;
+              if (Math.abs(v.x) < wantX) {
+                const xSign = Math.abs(v.x) > 0.02 ? Math.sign(v.x) : 1;
+                const zSign = Math.sign(v.z) || 1;
+                const z = zSign * Math.sqrt(Math.max(0, speed * speed - wantX * wantX));
+                b.setLinvel({ x: xSign * wantX, y: 0, z }, true);
+              }
             }
           }
 
@@ -1126,6 +1150,11 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
       }
       return { counts, hp };
     };
+    if (import.meta.env.DEV) {
+      // Jump straight to the end panel instead of waiting out a whole wall.
+      (window as unknown as { __brickEnd?: (won: boolean) => void }).__brickEnd = (won) =>
+        setStatus(won ? 'won' : 'lost');
+    }
   }, []);
   const [score, setScore] = useState(0);
   const [status, setStatus] = useState<Status>("playing");
@@ -1334,36 +1363,18 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
       {coarse ? (
         <div className="pointer-events-none absolute inset-x-0 bottom-[max(0.5rem,env(safe-area-inset-bottom))] flex justify-center px-4">
           <p className="rounded-[3px] border border-[#c9973f]/25 bg-black/70 px-3 py-1.5 text-center font-mono text-[9px] font-bold uppercase tracking-[0.22em] text-[#e8c877]">
-            drag to slide the handler · tap to serve
+            drag to slide the handler
           </p>
         </div>
       ) : (
         <div className="pointer-events-none absolute inset-x-0 bottom-0 flex p-4 sm:p-6">
           <p className="mx-auto rounded-sm bg-black/55 px-3 py-1 text-center font-display text-[9px] uppercase tracking-[0.16em] text-zinc-400">
-            mouse slides the handler · click to serve · clear the wall before it crosses the line
+            mouse slides the handler · clear the wall before it crosses the line
           </p>
         </div>
       )}
 
-      {status !== "playing" ? (
-        <div className="absolute inset-0 flex items-center justify-center bg-black/70">
-          <div className="rounded-md border border-white/10 bg-zinc-950/90 px-8 py-6 text-center">
-            <p className="font-display text-[11px] uppercase tracking-[0.2em] text-zinc-500">
-              {status === "won" ? "wall cleared" : "the wall crossed the line"}
-            </p>
-            <p className="font-display mt-2 text-3xl text-zinc-100">
-              {status === "won" ? "You win" : "You lose"}
-            </p>
-            <button
-              type="button"
-              onClick={restart}
-              className="mt-5 rounded-sm border border-white/15 px-5 py-2 font-display text-[10px] uppercase tracking-[0.18em] text-zinc-200 transition-colors hover:border-white/40 hover:text-white"
-            >
-              Play again
-            </button>
-          </div>
-        </div>
-      ) : null}
+      {status !== "playing" ? <EndWall won={status === "won"} onRestart={restart} /> : null}
     </div>
   );
 }
