@@ -107,3 +107,25 @@ export function makeShadowTexture(size = 256): THREE.CanvasTexture {
   texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
 }
+/**
+ * A soft round glow, for the orb's halo and the comet trail behind it. White at the
+ * core and gone by the rim, so additive blending leaves no square edge.
+ */
+export function makeGlowTexture(size = 128): THREE.CanvasTexture {
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d")!;
+  const r = size / 2;
+  const grad = ctx.createRadialGradient(r, r, 0, r, r, r);
+  grad.addColorStop(0.00, "rgba(255,255,255,1)");
+  grad.addColorStop(0.22, "rgba(190,235,255,0.85)");
+  grad.addColorStop(0.55, "rgba(90,170,255,0.32)");
+  grad.addColorStop(1.00, "rgba(40,110,220,0)");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}

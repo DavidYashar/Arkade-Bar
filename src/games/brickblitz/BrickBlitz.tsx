@@ -13,7 +13,7 @@ import { ReadySignal } from "@/arcade/ReadySignal";
 import { MuteButton } from "@/arcade/MuteButton";
 import { drawLcdBacklight, drawLcdDigits, lcdInk } from "@/arcade/lcd";
 
-import { makeBallTexture, makeShadowTexture } from './ball-skin';
+import { makeBallTexture, makeGlowTexture, makeShadowTexture } from './ball-skin';
 import { makeBrickTextures } from './brick-skins';
 import { makeWoodTextures } from './wood';
 import { EndWall } from './EndWall';
@@ -50,7 +50,25 @@ const rowIntervalFor = (destroyed: number) => {
   return ROW_SECONDS;
 };
 
-type BrickKind = "clay" | "stone" | "keg" | "gold" | "glass" | "iron";
+import { BLAST_CAP, blastFrom, type Brick, type BrickKind } from './blast';
+
+export { blastFrom };
+
+/** A row is either the weighted mix or one of the fortress' own courses. */
+type RowPlan = "noise" | "gate" | "battlement" | "portcullis" | "powder";
+
+/** Structures arrive in this order, one every third row. */
+const STRUCTURE_ORDER: RowPlan[] = ["gate", "battlement", "portcullis", "powder"];
+
+/** Which course the row that arrives after serial rows will be. */
+const planFor = (serial: number): RowPlan => {
+  if (serial <= 0 || serial % 3 !== 0) return "noise";
+  return STRUCTURE_ORDER[(serial / 3 - 1) % STRUCTURE_ORDER.length]!;
+};
+
+
+/** And shoves the ball along, which is the reward for standing near one. */
+const KEG_BALL_BOOST = 1.28;
 
 const BRICK_WEIGHTS: { kind: BrickKind; weight: number }[] = [
   { kind: "clay", weight: 52 },
@@ -198,13 +216,11 @@ const SIDE_MIN_X = 0.35;
 const HANDLER_Y = FELT_TOP + 0.032;
 const HANDLER_HALF = 0.23;
 
-interface Brick {
-  id: number;
-  kind: BrickKind;
-  row: number;
-  col: number;
-  hp: number;
-}
+/** The comet: how many sparks trail the orb, and how far apart they sit. */
+const TRAIL_POINTS = 26;
+const TRAIL_LIFE = 0.26;
+
+
 
 function seeded(seed: number): () => number {
   let a = seed >>> 0;
@@ -233,13 +249,61 @@ function weightedKind(random: () => number): BrickKind {
 let nextId = 1;
 
 /** A row of bricks at a given row index, with a weighted mix of materials. */
-function makeRow(row: number, random: () => number): Brick[] {
+function makeRow(row: number, random: () => number, plan: RowPlan = "noise"): Brick[] {
   const out: Brick[] = [];
+  const add = (col: number, kind: BrickKind, hp = BRICK_HP[kind]) => {
+    out.push({ id: nextId++, kind, row, col, hp });
+  };
+
+  if (plan === "gate") {
+    // A wrought gate: iron either side of one opening. The gap is the way through, and
+    // the bars are only two hits deep because there are seven of them.
+    const gap = 1 + Math.floor(random() * (BRICK_COLS - 2));
+    for (let col = 0; col < BRICK_COLS; col += 1) {
+      if (col === gap) continue;
+      add(col, "iron", 2);
+    }
+    return out;
+  }
+
+  if (plan === "battlement") {
+    // Stone merlons standing on clay, so the row is broken up rather than solid.
+    for (let col = 0; col < BRICK_COLS; col += 1) {
+      add(col, col % 2 === 0 ? "stone" : "clay", col % 2 === 0 ? 2 : 1);
+    }
+    return out;
+  }
+
+  if (plan === "portcullis") {
+    // Iron bars with the gaps between them left open.
+    for (let col = 1; col < BRICK_COLS; col += 2) add(col, "iron", 1);
+    return out;
+  }
+
+  if (plan === "powder") {
+    // A powder store, with clay around the barrels so the blast has something to eat.
+    for (let col = 0; col < BRICK_COLS; col += 1) {
+      add(col, col >= 2 && col <= 5 ? "keg" : "clay");
+    }
+    return out;
+  }
+
   for (let col = 0; col < BRICK_COLS; col += 1) {
-    const kind = weightedKind(random);
-    out.push({ id: nextId++, kind, row, col, hp: BRICK_HP[kind] });
+    add(col, weightedKind(random));
   }
   return out;
+}
+
+/** A blast shoves the ball along, capped like every other bounce. */
+function boostBallOnBlast() {
+  const ball = shared.ballBody;
+  if (!ball) return;
+  const v = ball.linvel();
+  const speed = Math.hypot(v.x, v.z);
+  if (speed < 0.05) return;
+  const target = Math.min(MAX_SPEED, speed * KEG_BALL_BOOST);
+  const k = target / speed;
+  ball.setLinvel({ x: v.x * k, y: v.y, z: v.z * k }, true);
 }
 
 function makeWall(): Brick[] {
@@ -589,6 +653,10 @@ function Physics({
   const { camera, gl } = useThree();
   const mesh = useRef<Mesh>(null);
   const shadow = useRef<Mesh>(null);
+  const halo = useRef<THREE.Mesh>(null);
+  const orbLight = useRef<THREE.PointLight>(null);
+  const trail = useRef<THREE.Points>(null);
+  const trailSoup = useRef<{ x: number; y: number; z: number; age: number }[]>([]);
   const world = useRef<RAPIER.World | null>(null);
   const body = useRef<RAPIER.RigidBody | null>(null);
   const lastVelocity = useRef({ x: 0, z: 0 });
@@ -612,6 +680,9 @@ function Physics({
   const [ready, setReady] = useState(false);
   const skin = useMemo(() => makeBallTexture(), []);
   const shadowTex = useMemo(() => makeShadowTexture(), []);
+  const glow = useMemo(() => makeGlowTexture(), []);
+  const trailPositions = useMemo(() => new Float32Array(TRAIL_POINTS * 3), []);
+  const trailColours = useMemo(() => new Float32Array(TRAIL_POINTS * 3), []);
 
   hitRef.current = onHit;
   frozenRef.current = frozen;
@@ -686,6 +757,11 @@ function Physics({
       ballCollider.current = ball.handle;
       if (import.meta.env.DEV) {
         (window as unknown as { __brickBall?: unknown }).__brickBall = ballBody;
+        (window as unknown as { __brickTrail?: () => unknown }).__brickTrail = () => ({
+          sparks: trailSoup.current.length,
+          head: trailSoup.current[0],
+          tail: trailSoup.current[trailSoup.current.length - 1],
+        });
       }
 
       ballBody.setLinvel({ x: -BALL_SPEED, y: 0, z: -0.4 }, true);
@@ -694,6 +770,14 @@ function Physics({
         w.free();
         return;
       }
+
+      // A rebuilt world must not inherit colliders from a freed one: a stale handle only
+      // fails when the diff below next touches it, which is a crash far from the cause.
+      colliderForBrick.current.clear();
+      brickForCollider.current.clear();
+      byHandle.current.clear();
+      boostByHandle.current.clear();
+      engaged.current.clear();
 
       world.current = w;
       body.current = ballBody;
@@ -705,6 +789,13 @@ function Physics({
 
     return () => {
       cancelled = true;
+      colliderForBrick.current.clear();
+      brickForCollider.current.clear();
+      byHandle.current.clear();
+      boostByHandle.current.clear();
+      engaged.current.clear();
+      shared.ballBody = null;
+      shared.handlerBody = null;
       world.current?.free();
       world.current = null;
       body.current = null;
@@ -898,6 +989,40 @@ function Physics({
       mesh.current.position.set(t.x, t.y, t.z);
       mesh.current.quaternion.set(r.x, r.y, r.z, r.w);
     }
+
+    // The orb's own light and halo travel with it, and the trail is the path the ball
+    // has just covered: a ring of sparks that age out over TRAIL_LIFE.
+    if (orbLight.current) orbLight.current.position.set(t.x, t.y, t.z);
+    if (halo.current) {
+      halo.current.position.set(t.x, t.y, t.z);
+      halo.current.quaternion.copy(camera.quaternion);
+    }
+
+    const soup = trailSoup.current;
+    const last = soup[soup.length - 1];
+    if (!last || Math.hypot(t.x - last.x, t.z - last.z) > 0.5) soup.length = 0;
+    soup.push({ x: t.x, y: t.y, z: t.z, age: 0 });
+    for (const spark of soup) spark.age += delta;
+    while (soup.length > 0 && soup[0]!.age > TRAIL_LIFE) soup.shift();
+    while (soup.length > TRAIL_POINTS) soup.shift();
+
+
+    const node = trail.current;
+    if (node) {
+      const position = node.geometry.getAttribute("position") as THREE.BufferAttribute;
+      const colour = node.geometry.getAttribute("color") as THREE.BufferAttribute;
+      // A faster ball leaves a brighter, longer tail.
+      const strength = Math.min(1, Math.hypot(vel.x, vel.z) / 5.5);
+      for (let i = 0; i < TRAIL_POINTS; i += 1) {
+        const spark = soup[i];
+        const fade = spark ? Math.max(0, 1 - spark.age / TRAIL_LIFE) : 0;
+        position.setXYZ(i, spark?.x ?? t.x, spark?.y ?? t.y, spark?.z ?? t.z);
+        const glow = fade * fade * strength;
+        colour.setXYZ(i, glow * 0.55, glow * 0.85, glow * 1.1);
+      }
+      position.needsUpdate = true;
+      colour.needsUpdate = true;
+    }
     if (shadow.current) {
       const lift = Math.max(0, t.y - (FELT_TOP + BALL_R));
       const spread = 1 + lift * 0.5;
@@ -913,6 +1038,8 @@ function Physics({
         <meshPhysicalMaterial
           map={skin}
           color="#9ec9ff"
+          emissive="#2f7fd8"
+          emissiveIntensity={0.7}
           roughness={0.18}
           metalness={0.15}
           clearcoat={1}
@@ -920,6 +1047,41 @@ function Physics({
           envMapIntensity={1.2}
         />
       </mesh>
+      <mesh ref={halo} position={[0.42, FELT_TOP + BALL_R, 0.3]}>
+        <planeGeometry args={[0.34, 0.34]} />
+        <meshBasicMaterial
+          map={glow}
+          transparent
+          opacity={0.55}
+          depthWrite={false}
+          blending={THREE.AdditiveBlending}
+          toneMapped={false}
+        />
+      </mesh>
+      <pointLight
+        ref={orbLight}
+        position={[0.42, FELT_TOP + BALL_R, 0.3]}
+        color="#8fd4ff"
+        intensity={0.7}
+        distance={0.5}
+        decay={2}
+      />
+      <points ref={trail} frustumCulled={false}>
+        <bufferGeometry>
+          <bufferAttribute attach="attributes-position" args={[trailPositions, 3]} />
+          <bufferAttribute attach="attributes-color" args={[trailColours, 3]} />
+        </bufferGeometry>
+        <pointsMaterial
+          map={glow}
+          size={0.09}
+          sizeAttenuation
+          vertexColors
+          transparent
+          depthWrite={false}
+          blending={THREE.AdditiveBlending}
+          toneMapped={false}
+        />
+      </points>
       <mesh ref={shadow} rotation={[-Math.PI / 2, 0, 0]} position={[0.42, FELT_TOP + 0.002, 0.3]}>
         <planeGeometry args={[BALL_R * 2.4, BALL_R * 2.4]} />
         <meshBasicMaterial
@@ -938,7 +1100,17 @@ interface BrickBlitzReadout {
   brickCount: number;
   score: number;
   nextRowIn: number;
+  nextPlan: RowPlan;
 }
+
+/** What the readout calls each course. The plain weighted row gets no name. */
+const PLAN_LABEL: Record<RowPlan, string> = {
+  noise: "",
+  gate: "GATE",
+  battlement: "BATTLEMENT",
+  portcullis: "PORTCULLIS",
+  powder: "POWDER",
+};
 
 const LCD_W = 960;
 const LCD_H = 320;
@@ -949,6 +1121,7 @@ function paintBrickLcd(
   brickCount: number,
   score: number,
   nextRowIn: number,
+  nextPlan: RowPlan,
 ) {
   drawLcdBacklight(ctx, LCD_W, LCD_H);
   ctx.fillStyle = "rgba(43, 31, 11, 0.43)";
@@ -961,13 +1134,23 @@ function paintBrickLcd(
   ctx.fillText("SCORE", 64, 177);
   ctx.fillText("NEXT ROW", 64, 264);
   ctx.fillText("s", 862, 264);
+
+  const plan = PLAN_LABEL[nextPlan];
+  if (plan) {
+    ctx.save();
+    ctx.font = "bold 30px monospace";
+    ctx.fillStyle = "rgba(43, 31, 11, 0.62)";
+    ctx.textAlign = "right";
+    ctx.fillText(plan, 752, 264);
+    ctx.restore();
+  }
   drawLcdDigits(ctx, brickCount, 40, 2, 66);
   drawLcdDigits(ctx, score, 127, 6, 66);
   drawLcdDigits(ctx, nextRowIn, 214, 2, 66, 850);
 }
 
 /** The flat version, at the top of a phone. */
-function BrickBackglass({ brickCount, score, nextRowIn }: BrickBlitzReadout) {
+function BrickBackglass({ brickCount, score, nextRowIn, nextPlan }: BrickBlitzReadout) {
   const ref = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
     const canvas = ref.current;
@@ -977,12 +1160,12 @@ function BrickBackglass({ brickCount, score, nextRowIn }: BrickBlitzReadout) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.scale(canvas.width / LCD_W, canvas.height / LCD_H);
-    paintBrickLcd(ctx, brickCount, score, nextRowIn);
-  }, [brickCount, score, nextRowIn]);
+    paintBrickLcd(ctx, brickCount, score, nextRowIn, nextPlan);
+  }, [brickCount, score, nextRowIn, nextPlan]);
   return <canvas ref={ref} width={LCD_W} height={LCD_H} className="block h-full w-full" aria-hidden="true" />;
 }
 
-function BrickBlitzLcd({ brickCount, score, nextRowIn }: BrickBlitzReadout) {
+function BrickBlitzLcd({ brickCount, score, nextRowIn, nextPlan }: BrickBlitzReadout) {
   const { ctx, texture } = useMemo(() => {
     const canvas = document.createElement("canvas");
     canvas.width = LCD_W;
@@ -995,9 +1178,9 @@ function BrickBlitzLcd({ brickCount, score, nextRowIn }: BrickBlitzReadout) {
 
   useLayoutEffect(() => {
     if (!ctx) return;
-    paintBrickLcd(ctx, brickCount, score, nextRowIn);
+    paintBrickLcd(ctx, brickCount, score, nextRowIn, nextPlan);
     texture.needsUpdate = true;
-  }, [ctx, texture, brickCount, score, nextRowIn]);
+  }, [ctx, texture, brickCount, score, nextRowIn, nextPlan]);
   useEffect(() => () => texture.dispose(), [texture]);
 
   const width = BED.d + RAIL * 2 - 0.14;
@@ -1148,7 +1331,11 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
         counts[b.kind] = (counts[b.kind] ?? 0) + 1;
         hp += b.hp;
       }
-      return { counts, hp };
+      const rows: Record<number, string> = {};
+      for (const b of bricksRef.current) {
+        rows[b.row] = `${rows[b.row] ?? ""}${b.col}.${b.kind[0]}${b.hp} `;
+      }
+      return { counts, hp, rows };
     };
     if (import.meta.env.DEV) {
       // Jump straight to the end panel instead of waiting out a whole wall.
@@ -1162,6 +1349,9 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
   const [ready, setReady] = useState(false);
 
   const [nextRowIn, setNextRowIn] = useState(ROW_SECONDS);
+  /** The course of the row that will arrive next, so the readout can warn. */
+  const [nextPlan, setNextPlan] = useState<RowPlan>(() => planFor(1));
+  const rowSerial = useRef(0);
   /** A phone gets the bare bed and a flat readout instead of the cabinet. */
   const [coarse] = useState(() => typeof window !== "undefined"
     && window.matchMedia("(pointer: coarse)").matches);
@@ -1195,18 +1385,33 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
 
       brickAudio.brick(brick.kind, true);
 
+      // A keg does not just fall: it clears the eight around it, and a keg caught in the
+      // blast goes up in turn, so a powder store can come down in one go.
+      const doomed = blastFrom(current, brick);
+      for (const gone of doomed) {
+        if (gone.id !== brick.id && gone.kind === "keg") brickAudio.brick("keg", true);
+      }
+      if (doomed.some((b) => b.kind === "keg")) boostBallOnBlast();
+
       const now = Date.now();
       setBooms((list) => [
         ...list,
-        { id: brick.id, kind: brick.kind, x: rowX(brick.row), z: colZ(brick.col), until: now + 1200 },
+        ...doomed.map((b) => ({
+          id: b.id,
+          kind: b.kind,
+          x: rowX(b.row),
+          z: colZ(b.col),
+          until: now + 1200,
+        })),
       ]);
-      setScore((s) => s + BRICK_POINTS[brick.kind]);
-      destroyed.current += 1;
+      setScore((s) => s + doomed.reduce((sum, b) => sum + BRICK_POINTS[b.kind], 0));
+      destroyed.current += doomed.length;
       // Crossing a step shortens the row already on its way, not just the next one.
       const pace = rowIntervalFor(destroyed.current) * 1000;
       if (deadline.current - Date.now() > pace) deadline.current = Date.now() + pace;
 
-      const left = current.filter((b) => b.id !== id);
+      const cleared = new Set(doomed.map((b) => b.id));
+      const left = current.filter((b) => !cleared.has(b.id));
       commit(left);
       if (left.length === 0) {
         brickAudio.win();
@@ -1219,9 +1424,12 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
   // Advance the wall: a fresh row at the far end, everything else one row closer.
   const spawnRow = useCallback(() => {
     if (statusRef.current !== "playing") return;
+    rowSerial.current += 1;
+    const plan = planFor(rowSerial.current);
     const shifted = bricksRef.current.map((b) => ({ ...b, row: b.row + 1 }));
-    const fresh = makeRow(0, Math.random);
+    const fresh = makeRow(0, Math.random, plan);
     const next = [...shifted, ...fresh];
+    setNextPlan(planFor(rowSerial.current + 1));
     brickAudio.rowAdvance();
     commit(next);
     if (next.some((b) => rowX(b.row) >= MIDLINE_X)) {
@@ -1263,6 +1471,8 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
     setStatus("playing");
     deadline.current = Date.now() + ROW_SECONDS * 1000;
     setNextRowIn(ROW_SECONDS);
+    rowSerial.current = 0;
+    setNextPlan(planFor(1));
   }, [commit]);
 
   const tableReady = useCallback(() => setReady(true), []);
@@ -1272,7 +1482,7 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
       <div className="absolute inset-0 flex flex-col">
       {coarse && (
         <div className="relative h-[14dvh] w-full shrink-0">
-          <BrickBackglass brickCount={bricks.length} score={score} nextRowIn={nextRowIn} />
+          <BrickBackglass brickCount={bricks.length} score={score} nextRowIn={nextRowIn} nextPlan={nextPlan} />
         </div>
       )}
       <div className="relative min-h-0 flex-1">
@@ -1325,7 +1535,7 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
         <directionalLight position={[1.3, 2.6, 1.4]} intensity={0.85} color="#ffe9c8" castShadow />
 
         <BedCamera mobile={coarse} />
-        <Table brickCount={bricks.length} score={score} nextRowIn={nextRowIn} mobile={coarse} />
+        <Table brickCount={bricks.length} score={score} nextRowIn={nextRowIn} nextPlan={nextPlan} mobile={coarse} />
         <Midline />
 
         {bricks.map((b) => (

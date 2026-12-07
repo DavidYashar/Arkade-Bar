@@ -45,6 +45,34 @@ export function EndWall({ won, onRestart }: { won: boolean; onRestart: () => voi
             ))}
           </div>
 
+          {!won && (
+            <>
+              <svg
+                className="endwall-crack"
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                <path d="M54 -2 L48 12 L55 21 L45 33 L53 42 L46 56 L56 65 L49 80 L55 102" />
+                <path d="M53 42 L71 49 L80 62" />
+                <path d="M48 12 L29 19 L20 33" />
+                <path d="M46 56 L28 63 L18 76" />
+              </svg>
+              <div className="endwall-dust" aria-hidden="true">
+                {Array.from({ length: 14 }, (_, i) => (
+                  <span
+                    key={i}
+                    style={{
+                      left: `${(i * 37) % 100}%`,
+                      animationDelay: `${(i % 7) * 0.34}s`,
+                      animationDuration: `${2.1 + (i % 5) * 0.36}s`,
+                    }}
+                  />
+                ))}
+              </div>
+            </>
+          )}
+
           <div className="endwall-face">
             <h2 className="endwall-iron" id="endwall-title">
               {won ? 'You win' : 'You lose'}
