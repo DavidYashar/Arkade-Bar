@@ -175,52 +175,6 @@ body {
   }
 }
 
-/* The way back into a finished set of darts: a green disc set on the board
-   itself, where the eye already is, in the board's own green. */
-.darts-again {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  width: 116px;
-  height: 116px;
-  border-radius: 9999px;
-  border: 1px solid rgb(150 214 170 / 0.55);
-  background:
-    radial-gradient(120% 120% at 32% 22%, #53b06d 0%, #2e8c4c 46%, #1f6336 100%);
-  color: #f2fbf4;
-  font-family: 'Arial Black', Haettenschweiler, Impact, system-ui, sans-serif;
-  cursor: pointer;
-  transform: translate(-50%, -50%);
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.35),
-    inset 0 -10px 18px rgb(0 0 0 / 0.32),
-    0 5px 0 #163f24,
-    0 12px 22px rgb(0 0 0 / 0.5);
-  transition: transform 90ms ease, box-shadow 90ms ease, background 160ms ease, filter 160ms ease;
-}
-.darts-again:hover {
-  filter: brightness(1.08);
-  transform: translate(-50%, -52%);
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.4),
-    inset 0 -10px 18px rgb(0 0 0 / 0.32),
-    0 6px 0 #163f24,
-    0 14px 24px rgb(0 0 0 / 0.52);
-}
-.darts-again:active {
-  transform: translate(-50%, -48%);
-  box-shadow:
-    inset 0 2px 12px rgb(0 0 0 / 0.45),
-    inset 0 1px 0 rgb(255 255 255 / 0.2),
-    0 1px 0 #163f24,
-    0 5px 10px rgb(0 0 0 / 0.45);
-}
-.darts-again:focus-visible {
-  outline: 2px solid #cfeeda;
-  outline-offset: 3px;
-}
-
 /* The brick blitz end panel: the wall the player lost to, built from the game's
    own masonry. Iron lettering and one glass brick for the way back in. */
 /* The panel lies in the table's own plane. The play camera sits at

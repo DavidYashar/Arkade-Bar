@@ -4,9 +4,6 @@ import { BRICK_BLITZ_AT, JUKEBOX_AT, NARROWS_AT, NARROWS_REACH, PINBALL_AT } fro
 import { VIEWS, type View } from './arcade/views';
 import { ArcadeLoader } from './arcade/ArcadeLoader';
 import { useBlackjack } from './games/blackjack/useBlackjack';
-import { useDarts } from './games/darts/useDarts';
-import { DartsHud } from './games/darts/DartsHud';
-import { DARTS } from './games/darts/DartsBoard';
 import { GameOverlay } from './games/blackjack/GameOverlay';
 import { useJukebox } from './games/jukebox/useJukebox';
 import { JUKEBOX_TRACKS } from './games/jukebox/tracks';
@@ -54,8 +51,6 @@ export function App() {
   const [seated, setSeated] = useState(false);
   const [nearTable, setNearTable] = useState(false);
   const [arcadeGame, setArcadeGame] = useState<'pinball' | 'brick-blitz' | 'narrows' | null>(null);
-  const [dartsOn, setDartsOn] = useState(false);
-  const [nearDarts, setNearDarts] = useState(false);
   const [nearJukebox, setNearJukebox] = useState(false);
   const [jukeboxOn, setJukeboxOn] = useState(false);
   const jukebox = useJukebox();
@@ -81,9 +76,6 @@ export function App() {
   const walkPosition = useRef<{ x: number; z: number } | null>(null);
   const [nearPinball, setNearPinball] = useState(false);
   const [nearBrickBlitz, setNearBrickBlitz] = useState(false);
-  const darts = useDarts();
-  const dartsRef = useRef(darts);
-  dartsRef.current = darts;
   const move = useRef({ x: 0, z: 0 });
   const surface = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; y: number } | null>(null);
@@ -188,24 +180,15 @@ export function App() {
     document.body.dataset.bj = blackjack.state.phase;
   }, [loader, blackjack.state.phase]);
 
-  // The game sound switch also silences the darts, which plays through the bar's
-  // own samples rather than an engine of its own. The music is never touched.
+  // The game sound switch also silences the bar's own samples. The music is never
+  // touched by it.
   useEffect(() => onGameMute((mutedNow) => setBarMuted(mutedNow)), []);
 
-  // dev handles so a seat or the dartboard can be taken without walking there
+  // dev handle so a seat can be taken without walking there
   useEffect(() => {
     if (!import.meta.env.DEV) return;
     (window as unknown as { __sit?: () => void }).__sit = sitDown;
-    const w = window as unknown as { __darts?: () => void; __dartsState?: () => unknown };
-    const readDarts = () => dartsRef.current.state;
-    w.__darts = () => {
-      beginLoading('Entering Darts');
-      unlockSfx();
-      setDartsOn(true);
-      darts.start();
-    };
-    w.__dartsState = readDarts;
-  }, [sitDown, beginLoading, darts]);
+  }, [sitDown]);
 
   const pinballView = VIEWS.find((entry) => entry.id === 'pinball')!;
 
@@ -241,11 +224,6 @@ export function App() {
     move.current = { x: 0, z: 0 };
   }, [beginLoading, blackjack]);
 
-  const exitDarts = useCallback(() => {
-    beginLoading('Standing up from Darts', true);
-    darts.leave();
-    setDartsOn(false);
-  }, [beginLoading, darts]);
 
   const brickView = VIEWS.find((entry) => entry.id === 'brick-blitz')!;
 
@@ -335,10 +313,6 @@ export function App() {
         if (/^[0-9]$/.test(event.key) && !event.repeat) void selectTrack(slot);
         return;
       }
-      if (dartsOn) {
-        if (event.code === 'Escape') exitDarts();
-        return;
-      }
       if (playingArcade) {
         if (event.code === 'Escape') {
           if (arcadeGame === 'pinball') exitPinball();
@@ -357,7 +331,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [loading, jukeboxOn, selectTrack, playingArcade, arcadeGame, seated, blackjack, dartsOn, exitDarts, playNarrows, exitPinball, exitBrickBlitz, exitNarrows]);
+  }, [loading, jukeboxOn, selectTrack, playingArcade, arcadeGame, seated, blackjack, playNarrows, exitPinball, exitBrickBlitz, exitNarrows]);
 
   return (
     <main className="relative h-full w-full overflow-hidden bg-[#070d0a]">
@@ -378,7 +352,7 @@ export function App() {
               drag.current = { x: event.clientX, y: event.clientY };
             }}
             onPointerMove={(event) => {
-              if (dartsOn || jukeboxOn || !drag.current) return;
+              if (jukeboxOn || !drag.current) return;
               const dx = event.clientX - drag.current.x;
               const dy = event.clientY - drag.current.y;
               drag.current = { x: event.clientX, y: event.clientY };
@@ -402,8 +376,6 @@ export function App() {
                   move={move}
                   seat={seated}
                   blackjack={blackjack.state}
-                  darts={darts.state}
-                  dartsOn={dartsOn}
                   onNarrowsPlay={playNarrows}
                   jukebox={{ ...jukebox, focused: jukeboxOn }}
                   onReady={loader && !loader.ready ? finishLoading : undefined}
@@ -412,7 +384,6 @@ export function App() {
                   onSeatedVisible={seatedVisible}
                   seatedVisibleKey={seatedVisibleKey}
                   loadingId={loaderId}
-                  onDartThrow={darts.throwAt}
                   onWalk={handleWalk}
                   onPosition={(x, z) => {
                     walkPosition.current = { x, z };
@@ -425,9 +396,6 @@ export function App() {
                     setNearPinball((c) => (c === nearPinball ? c : nearPinball));
                     const nearBrick = Math.hypot(x - BRICK_BLITZ_AT[0], z - BRICK_BLITZ_AT[1]) < 3.0;
                     setNearBrickBlitz((c) => (c === nearBrick ? c : nearBrick));
-                    // the oche is a standing spot, not a cabinet: a smaller circle of its own
-                    const nearOche = Math.hypot(x - DARTS.oche[0], z - DARTS.oche[2]) < 2.2;
-                    setNearDarts((c) => (c === nearOche ? c : nearOche));
                   }}
                 />
               )}
@@ -455,7 +423,7 @@ export function App() {
           />
 
 
-          {!jukeboxOn && !playingArcade && !dartsOn && (
+          {!jukeboxOn && !playingArcade && (
             <p
               className={`pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-[#c9973f]/40 bg-black/55 px-4 py-2 text-[10px] uppercase tracking-[0.22em] text-[#f0e6cf] transition-opacity duration-500 ${
                 hint ? 'opacity-100' : 'opacity-0'
@@ -478,7 +446,7 @@ export function App() {
             />
           )}
 
-          {!jukeboxOn && !seated && !playingArcade && !dartsOn && nearPinball && (
+          {!jukeboxOn && !seated && !playingArcade && nearPinball && (
             <button
               type="button"
               onClick={() => {
@@ -493,30 +461,9 @@ export function App() {
             </button>
           )}
 
-          {!jukeboxOn && !seated && !playingArcade && !dartsOn && nearDarts && (
-            <button
-              type="button"
-              onClick={() => {
-                beginLoading('Entering Darts');
-                unlockSfx();
-                setDartsOn(true);
-                darts.start();
-              }}
-              className="key-pill pointer-events-auto absolute left-1/2 top-[58%] -translate-x-1/2 -translate-y-1/2 rounded-full border border-[#c9973f]/50 bg-black/70 px-6 py-3 text-[11px] uppercase tracking-[0.24em] text-[#f0e6cf] hover:border-[#c9973f]"
-            >
-              Play darts
-            </button>
-          )}
 
-          {dartsOn && (
-            <DartsHud
-              state={darts.state}
-              onLeave={exitDarts}
-              onRestart={darts.start}
-            />
-          )}
 
-          {!jukeboxOn && !seated && !playingArcade && !dartsOn && nearBrickBlitz && (
+          {!jukeboxOn && !seated && !playingArcade && nearBrickBlitz && (
             <button
               type="button"
               onClick={() => {
@@ -530,7 +477,7 @@ export function App() {
             </button>
           )}
 
-          {!jukeboxOn && !seated && !playingArcade && !dartsOn && nearNarrows && (
+          {!jukeboxOn && !seated && !playingArcade && nearNarrows && (
             <button
               type="button"
               onClick={playNarrows}
@@ -550,7 +497,7 @@ export function App() {
             </button>
           )}
 
-          {!jukeboxOn && !seated && !playingArcade && !dartsOn && nearJukebox && (
+          {!jukeboxOn && !seated && !playingArcade && nearJukebox && (
             <button type="button"
               className="key-pill absolute left-1/2 top-[74%] -translate-x-1/2 rounded-full border border-[#c9973f]/50 bg-black/70 px-6 py-3 text-[11px] uppercase tracking-[0.24em] text-[#f0e6cf] hover:border-[#c9973f]"
               onClick={() => {
@@ -580,7 +527,7 @@ export function App() {
             </>
           )}
 
-          {coarse && !playingArcade && !dartsOn && !seated && !jukeboxOn && <WalkPad move={move} />}
+          {coarse && !playingArcade && !seated && !jukeboxOn && <WalkPad move={move} />}
 
           {arcadeGame === 'narrows' && (
             <Suspense fallback={null}>

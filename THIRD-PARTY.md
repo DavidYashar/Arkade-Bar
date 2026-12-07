@@ -4,7 +4,7 @@ What ships in this repository and where it comes from.
 
 ## Music and sound
 
-The ten jukebox tracks, the pinball arcade bed, and the brick, dart, gun and explosion
+The ten jukebox tracks, the pinball arcade bed, and the brick, gun and explosion
 samples are royalty free. No attribution is required and none is claimed as original
 composition.
 

@@ -20,7 +20,6 @@ npm test         # vitest
 - **Neon Pinball**, a full table with flippers, bumpers, drop targets and a plunger lane.
 - **Brick Blitz**, a wall of bricks that marches toward your end of the table.
 - **Rescue Boat**, a top-down river run with a gun, a fuel gauge and bridges to break.
-- **Darts**, five rounds of three darts at a real board, with the chalk written on the wall.
 - **Blackjack**, a six-hand table with a dealer, a clock and a round summary.
 - **A jukebox** that plays a shuffled set of tracks, projects a live spectrum on the wall,
   and follows you around the room in spatial audio.

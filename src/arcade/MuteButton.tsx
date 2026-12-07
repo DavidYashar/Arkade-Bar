@@ -16,7 +16,6 @@ export function MuteButton({ className = '' }: { className?: string }) {
   return (
     <button
       type="button"
-      data-darts-ui
       aria-label={muted ? 'Unmute game sound' : 'Mute game sound'}
       aria-pressed={muted}
       onClick={() => {

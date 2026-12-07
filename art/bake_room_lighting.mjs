@@ -103,11 +103,8 @@ console.log(`occluders: ${furniture.length} models, ${casters.length} meshes`);
 
 const ceiling = await loadGeometry('arkade-ceiling');
 ceiling.updateMatrixWorld();
-const dartsLights = await loadGeometry('arkade-darts-lights');
-dartsLights.updateMatrixWorld();
-
 const lights = [];
-for (const scene of [ceiling, dartsLights]) {
+for (const scene of [ceiling]) {
   scene.traverse((light) => {
     if (!light.isSpotLight) return;
     const center = light.getWorldPosition(new Vector3());
@@ -126,7 +123,7 @@ for (const scene of [ceiling, dartsLights]) {
     });
   });
 }
-if (lights.length !== 15) throw new Error(`Expected 14 ceiling + 1 darts light, found ${lights.length}`);
+if (lights.length !== 14) throw new Error(`Expected 14 ceiling lights, found ${lights.length}`);
 const emitterOffsets = [[0, 0], [-0.15, -0.09], [-0.09, 0.15], [0.15, 0.09], [0.09, -0.15]];
 for (const light of lights) {
   light.samples = emitterOffsets.map(([x, z]) => light.center.clone().add(new Vector3(x, 0, z)));

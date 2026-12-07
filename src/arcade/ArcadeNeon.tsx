@@ -145,29 +145,6 @@ export function BlackjackNeon({ width, offset }: { width: number; offset: number
   ));
 }
 
-function dartsTubes(): Tube[] {
-  const tilt = new DOMMatrix().translate(300, 160).rotate(-27).translate(-300, -160);
-  function tilted(outline: string) {
-    const path = new Path2D();
-    path.addPath(new Path2D(outline), tilt);
-    return path;
-  }
-
-  return [
-    {
-      color: '#70f34f', core: '#e5ffcf', unlit: '#354d2b',
-      path: tilted('M235 160C205 139 194 111 154 104Q125 99 112 113C100 126 109 148 122 160C105 173 103 195 115 209Q127 223 157 215C195 205 211 182 235 160H320 M122 160Q170 140 235 160Q167 180 122 160'),
-    },
-    {
-      color: '#ffad31', core: '#fff0bf', unlit: '#594529',
-      path: tilted('M328 146H405Q419 146 419 160Q419 174 405 174H328Q315 174 315 160Q315 146 328 146Z M344 152V168 M361 152V168 M378 152V168 M395 152V168'),
-    },
-    {
-      color: '#42dcff', core: '#ddfaff', unlit: '#2b4651',
-      path: tilted('M419 157L492 160L419 163 M73 141H93 M60 160H96 M76 178H93'),
-    },
-  ];
-}
 
 function renderSignTexture(tubes: Tube[], height: number, lit: boolean) {
   const canvas = document.createElement('canvas');
@@ -289,7 +266,3 @@ export function JukeboxNeon() {
     rotation={-Math.PI / 2} width={.74} designHeight={720} draw={jukeboxTubes} />;
 }
 
-export function DartsNeon({ wallX, boardZ }: { wallX: number; boardZ: number }) {
-  return <WallNeon name="Darts wall neon" position={[wallX - .065, 3.12, boardZ - .33]}
-    rotation={-Math.PI / 2} width={1.5} designHeight={320} draw={dartsTubes} />;
-}

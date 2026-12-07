@@ -8,16 +8,13 @@ import { ReadySignal } from './ReadySignal';
 import { FrameCap, PerfOverlay, PerfProbe } from './Perf';
 import { VIEWS } from './views';
 import { blocked, insideBounds, BRICK_BLITZ_AT, CHESTERFIELD_AT, DOOR_AT, ENTRANCE_COUCH_AT, ENTRANCE_PLANTERS, ENTRANCE_TABLE_AT, INTERIOR_PLANTERS, JUKEBOX_AT, NARROWS_AT, NARROWS_REACH, NARROWS_SCALE, NARROWS_YAW, PINBALL_AT } from './colliders';
-import { BrickBlitzNeon, DartsNeon, JukeboxNeon, PinballNeon, RescueBoatNeon } from './ArcadeNeon';
+import { BrickBlitzNeon, JukeboxNeon, PinballNeon, RescueBoatNeon } from './ArcadeNeon';
 import { BlackjackHangingSign } from './BlackjackHangingSign';
 import { RearBarShelfStock } from './RearBarShelfStock';
 import { CounterNotice } from './CounterNotice';
 import { BlackjackCards, BlackjackTable } from '@/games/blackjack/Blackjack3D';
 import { TableResult } from '@/games/blackjack/TableResult';
 import type { BlackjackState } from '@/games/blackjack/useBlackjack';
-import { DartsBoard, DARTS } from '@/games/darts/DartsBoard';
-import type { DartsState } from '@/games/darts/useDarts';
-import type { Shot } from '@/games/darts/board';
 import { NarrowsCabinet } from '@/games/rescue-boat/NarrowsCabinet';
 import { Jukebox, type JukeboxControls } from '@/games/jukebox/Jukebox';
 
@@ -34,7 +31,6 @@ function Player({
   move,
   onDoor,
   seat,
-  dartsCam,
   jukeboxView,
   onPosition,
   onWalk,
@@ -44,7 +40,6 @@ function Player({
   move: React.RefObject<{ x: number; z: number }>;
   onDoor: (open: boolean) => void;
   seat: boolean;
-  dartsCam: boolean;
   jukeboxView: boolean;
   onPosition: (x: number, z: number) => void;
   /** Called while the player is actually walking, never for a scripted camera. */
@@ -100,25 +95,6 @@ function Player({
       camera.lookAt(JUKEBOX_AT[0] - .45, 1.68, JUKEBOX_AT[1]);
       if (lens.fov !== 88) {
         lens.fov = 88;
-        lens.updateProjectionMatrix();
-      }
-      return;
-    }
-    if (dartsCam) {
-      camera.position.set(DARTS.oche[0], DARTS.oche[1], DARTS.oche[2]);
-      if (coarse) {
-        // Square on to the board, so it sits in the middle of a tall screen.
-        camera.lookAt(DARTS.wallX, DARTS.boardY, DARTS.boardZ);
-        // A little wider than the board, so it keeps a margin at both edges.
-        if (lens.fov !== 44) {
-          lens.fov = 44;
-          lens.updateProjectionMatrix();
-        }
-        return;
-      }
-      camera.rotation.set(0.046, -Math.PI / 2, 0, 'YXZ');
-      if (lens.fov !== 42) {
-        lens.fov = 42;
         lens.updateProjectionMatrix();
       }
       return;
@@ -751,10 +727,7 @@ export function BarScene({
   move,
   seat,
   blackjack,
-  darts,
-  dartsOn,
   paused,
-  onDartThrow,
   onNarrowsPlay,
   onPosition,
   onWalk,
@@ -771,10 +744,7 @@ export function BarScene({
   move: React.RefObject<{ x: number; z: number }>;
   seat: boolean;
   blackjack: BlackjackState;
-  darts: DartsState;
-  dartsOn: boolean;
   paused?: boolean;
-  onDartThrow: (shot: Shot) => void;
   onNarrowsPlay: () => void;
   onPosition: (x: number, z: number) => void;
   /** Called while the player is actually walking, never for a scripted camera. */
@@ -832,7 +802,6 @@ export function BarScene({
         move={move}
         onDoor={setDoorOpen}
         seat={seat}
-        dartsCam={dartsOn}
         jukeboxView={jukebox.focused}
         onPosition={onPosition}
         onWalk={onWalk}
@@ -840,7 +809,6 @@ export function BarScene({
       <JukeboxListener update={jukebox.updateListener} doorOpen={doorOpen} />
       <SkyStars />
       <SideWalls />
-      <DartsBoard state={darts} onThrow={onDartThrow} active={dartsOn} mobile={coarse} />
       <LabelAnchors />
       <BlackjackTable receiveShadow={seat} />
       {/* The room stays mounted while seated. Unmounting it meant the whole scene
@@ -878,7 +846,7 @@ export function BarScene({
           <EntranceLounge />
           <NarrowsCabinet position={[NARROWS_AT[0], 0, NARROWS_AT[1]]} rotation={NARROWS_YAW} scale={NARROWS_SCALE} onClick={(event) => {
             const { x, z } = event.camera.position;
-            if (dartsOn || jukebox.focused || event.delta > 6 || Math.hypot(x - NARROWS_AT[0], z - NARROWS_AT[1]) > NARROWS_REACH) return;
+            if (jukebox.focused || event.delta > 6 || Math.hypot(x - NARROWS_AT[0], z - NARROWS_AT[1]) > NARROWS_REACH) return;
             event.stopPropagation();
             onNarrowsPlay();
           }} />
