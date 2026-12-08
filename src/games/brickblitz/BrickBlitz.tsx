@@ -758,6 +758,8 @@ function Physics({
   const events = useRef<RAPIER.EventQueue | null>(null);
   const hitRef = useRef(onHit);
   const drainRef = useRef(onDrained);
+  /** True while the aura is eating the wall: bricks stop being solid. */
+  const ghostRef = useRef(false);
   const frozenRef = useRef(frozen);
   const [ready, setReady] = useState(false);
   const skin = useMemo(() => makeBallTexture(), []);
@@ -776,6 +778,15 @@ function Physics({
     void (async () => {
       await prepareRapier();
       if (cancelled) return;
+
+      // A rebuilt world must not inherit colliders from a freed one: a stale handle only
+      // fails when the diff below next touches it, which is a crash far from the cause.
+      colliderForBrick.current.clear();
+      brickForCollider.current.clear();
+      byHandle.current.clear();
+      boostByHandle.current.clear();
+      engaged.current.clear();
+      ghostRef.current = false;
 
       const w = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
       w.timestep = 1 / 120;
@@ -854,14 +865,6 @@ function Physics({
         return;
       }
 
-      // A rebuilt world must not inherit colliders from a freed one: a stale handle only
-      // fails when the diff below next touches it, which is a crash far from the cause.
-      colliderForBrick.current.clear();
-      brickForCollider.current.clear();
-      byHandle.current.clear();
-      boostByHandle.current.clear();
-      engaged.current.clear();
-
       world.current = w;
       body.current = ballBody;
       events.current = new RAPIER.EventQueue(true);
@@ -924,6 +927,7 @@ function Physics({
       colliderForBrick.current.set(brick.id, collider);
       brickForCollider.current.set(collider.handle, brick.id);
       boostByHandle.current.set(collider.handle, BOUNCE_BOOST[brick.kind]);
+      if (ghostRef.current) collider.setEnabled(false);
     }
 
     function colliderForColliderEntries(): [number, RAPIER.Collider][] {
@@ -939,6 +943,17 @@ function Physics({
     {
       const at = b.translation();
       if (at.x > DRAIN_X) drainRef.current();
+    }
+
+    // While the aura burns, the ball is a wrecking ball: the bricks stop being solid, so
+    // it ploughs the wall instead of bouncing off the first one it meets. The cushions
+    // stay solid, and the first of those the ball touches ends the aura.
+    {
+      const ghost = performance.now() < shared.auraUntil;
+      if (ghost !== ghostRef.current) {
+        ghostRef.current = ghost;
+        for (const collider of colliderForBrick.current.values()) collider.setEnabled(!ghost);
+      }
     }
 
     shared.handlerBody?.setNextKinematicTranslation({
@@ -968,6 +983,9 @@ function Physics({
           const other = h1 === ballHandle ? h2 : h1;
 
           const boost = boostByHandle.current.get(other);
+
+          // The first wall the wrecking ball touches spends the aura.
+          if (boost === CUSHION_BOOST) shared.auraUntil = 0;
           if (boost) {
             const v = b.linvel();
             const speed = Math.hypot(v.x, v.z);
