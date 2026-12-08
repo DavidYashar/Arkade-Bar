@@ -215,6 +215,8 @@ const HANDLER_BOOST = 1.2;
 const WALL_MARK = 0;
 
 const BALL_R = 0.042;
+/** The ball rides on the cloth: one height, for the whole game. */
+const BALL_Y = BED.y + 0.02 + BALL_R;
 /** Past this the ball has left the felt: the player missed it and the run is over. */
 const DRAIN_X = BED.w / 2;
 const FELT_TOP = BED.y + 0.02;
@@ -1027,6 +1029,18 @@ function Physics({
         );
         b.setLinvel({ x: -BALL_SPEED, y: 0, z: 0 }, true);
       }
+    }
+
+    // The ball is held on the cloth. A brick's edge or a hard impact can give it a
+    // vertical kick, and a ball in the air leaves the table over the rail: nothing about
+    // the game wants a ball off the felt, so any hop is taken out the frame it happens.
+    if (!frozenRef.current) {
+      const at = b.translation();
+      if (Math.abs(at.y - BALL_Y) > 1e-4) {
+        b.setTranslation({ x: at.x, y: BALL_Y, z: at.z }, true);
+      }
+      const v = b.linvel();
+      if (v.y !== 0) b.setLinvel({ x: v.x, y: 0, z: v.z }, true);
     }
 
     // Brick contact by swept proximity.
