@@ -39,7 +39,6 @@ const BRICK = { w: 0.16, h: 0.075, d: 0.075 };
 const BRICK_COLS = 8;
 const ROW_STEP = BRICK.d + 0.02;
 const SPAWN_X = -0.98;
-const MIDLINE_X = 0;
 const START_ROWS = 5;
 /** A new row every six seconds to begin with, and sooner as the wall is cleared. */
 const ROW_SECONDS = 6;
@@ -577,16 +576,6 @@ function Burst({ kind, x, z, aura = false }: { kind: BrickKind; x: number; z: nu
   );
 }
 
-function Midline() {
-  return (
-    <group>
-      <mesh position={[MIDLINE_X, FELT_TOP + 0.0015, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-        <planeGeometry args={[0.012, BED.d]} />
-        <meshBasicMaterial color="#e8e2d0" transparent opacity={0.5} toneMapped={false} />
-      </mesh>
-    </group>
-  );
-}
 
 /** A neutral room probe, so metal bricks have something to reflect. */
 function EnvSetup() {
@@ -1575,10 +1564,6 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
     setNextPlan(planFor(rowSerial.current + 1));
     brickAudio.rowAdvance();
     commit(next);
-    if (next.some((b) => rowX(b.row) >= MIDLINE_X)) {
-      brickAudio.lose();
-      setStatus("lost");
-    }
   }, [commit]);
 
   useEffect(() => {
@@ -1692,8 +1677,7 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
 
         <BedCamera mobile={coarse} />
         <Table brickCount={bricks.length} score={score} nextRowIn={nextRowIn} nextPlan={nextPlan} mobile={coarse} />
-        <Midline />
-
+  
         {bricks.map((b) => (
           <BrickMesh key={b.id} brick={b} />
         ))}
@@ -1736,7 +1720,7 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
       ) : (
         <div className="pointer-events-none absolute inset-x-0 bottom-0 flex p-4 sm:p-6">
           <p className="mx-auto rounded-sm bg-black/55 px-3 py-1 text-center font-display text-[9px] uppercase tracking-[0.16em] text-zinc-400">
-            mouse slides the handler · clear the wall before it crosses the line
+            mouse slides the handler · a missed ball ends the run
           </p>
         </div>
       )}
