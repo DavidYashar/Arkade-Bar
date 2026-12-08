@@ -1,36 +1,25 @@
 /**
- * The aura: how long it burns, and when a wall is allowed to spend it.
+ * The aura: how long it burns, and what a hit does while it does.
  *
- * Kept out of the table so the timing can be tested without a canvas. The grace window
- * exists because a fast ball can break the aura brick and reach a cushion inside the
- * same frame, which used to hand the charge out and cancel it again before a single
- * brick had been ghosted.
+ * Kept out of the table so the timing can be tested without a canvas.
  */
 
-export const AURA_MS = 3000;
-export const AURA_GRACE_MS = 220;
+export const AURA_MS = 5000;
 
 export interface Aura {
   /** When the aura runs out. */
   until: number;
-  /** When it was taken. */
-  since: number;
 }
 
-export const noAura: Aura = { until: 0, since: 0 };
+export const noAura: Aura = { until: 0 };
 
-/** Taking an aura brick lights the ball for AURA_MS. */
+/** Taking an aura brick lights the ball for exactly AURA_MS, whatever it touches. */
 export function takeAura(now: number): Aura {
-  return { until: now + AURA_MS, since: now };
+  return { until: now + AURA_MS };
 }
 
 export function isAuraLive(aura: Aura, now: number): boolean {
   return now < aura.until;
-}
-
-/** A cushion spends the aura, but never inside the grace window. */
-export function wallSpendsAura(aura: Aura, now: number): boolean {
-  return isAuraLive(aura, now) && now - aura.since >= AURA_GRACE_MS;
 }
 
 /**

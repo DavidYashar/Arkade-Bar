@@ -48,7 +48,7 @@ const ROW_STEP_SECONDS = 2;
 const rowIntervalFor = (destroyed: number) =>
   Math.max(ROW_FLOOR, ROW_SECONDS - ROW_STEP_SECONDS * Math.floor(destroyed / ROW_STEP_BRICKS));
 
-import { hitDestroys, isAuraLive, takeAura, wallSpendsAura, type Aura } from './aura';
+import { hitDestroys, isAuraLive, takeAura, type Aura } from './aura';
 import { GATE_CYCLE_MS, GATE_SLOTS, gateLift, nextSlot } from './gate';
 import { BLAST_CAP, blastFrom, type Brick, type BrickKind } from './blast';
 
@@ -397,7 +397,7 @@ const shared = {
   handlerBody: null as RAPIER.RigidBody | null,
   ballBody: null as RAPIER.RigidBody | null,
   /** The ball's aura: zero until an aura brick is taken. */
-  aura: { until: 0, since: 0 } as Aura,
+  aura: { until: 0 } as Aura,
   /** Where the plate last came up, and when it started to rise. */
   gate: { slot: GATE_SLOTS[1]!, startedAt: 0 },
 };
@@ -1054,11 +1054,6 @@ function Physics({
           const other = h1 === ballHandle ? h2 : h1;
 
           const boost = boostByHandle.current.get(other);
-
-          // The first wall the wrecking ball touches spends the aura.
-          if (boost === WALL_MARK && wallSpendsAura(shared.aura, performance.now())) {
-            shared.aura = { until: 0, since: shared.aura.since };
-          }
           if (boost) {
             const v = b.linvel();
             const speed = Math.hypot(v.x, v.z);
