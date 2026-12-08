@@ -426,6 +426,7 @@ const shared = {
   oiledUntil: 0,
   /** When the run began, so the opening seconds can be played in slow motion. */
   startedAt: 0,
+  /** The countdown label on the felt this frame. */
 };
 
 // ------------------------------------------------------------------ small pieces
@@ -1617,6 +1618,10 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
         lift: +gateLift(performance.now() - shared.gate.startedAt).toFixed(2),
         since: Math.round(performance.now() - shared.gate.startedAt),
       });
+      // Runs the opening countdown again, for looking at it without reloading.
+      (window as unknown as { __warm?: () => void }).__warm = () => {
+        shared.startedAt = performance.now();
+      };
       (window as unknown as { __gateFire?: (slot?: number) => void }).__gateFire = (slot) => {
         if (typeof slot === "number") shared.gate.slot = slot;
         shared.gate.startedAt = performance.now();
@@ -1632,6 +1637,9 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
   const [ready, setReady] = useState(false);
 
   const [nextRowIn, setNextRowIn] = useState(ROW_SECONDS);
+  /** Three, two, one, go while the ball eases in. */
+  const [count, setCount] = useState("");
+  const [runKey, setRunKey] = useState(0);
   /** The course of the row that will arrive next, so the readout can warn. */
   const [nextPlan, setNextPlan] = useState<RowPlan>(() => planFor(1));
   const rowSerial = useRef(0);
@@ -1724,11 +1732,20 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
     };
   }, [hit]);
 
-  // The ball eases in: the three seconds after the table is handed over run at a third.
+  // The ball eases in: the three seconds after the table is handed over run at a third,
+  // and the countdown on the felt is the same three seconds.
   useEffect(() => {
     if (loading) return;
     shared.startedAt = performance.now();
-  }, [loading]);
+    setCount("3");
+    let n = 3;
+    const timer = setInterval(() => {
+      n -= 1;
+      setCount(n > 0 ? String(n) : n === 0 ? "GO" : "");
+      if (n < 0) clearInterval(timer);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [loading, runKey]);
 
   // The plate keeps its own beat: a new place every ten seconds, five seconds up.
   useEffect(() => {
@@ -1799,6 +1816,7 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
     rowSerial.current = 0;
     rowsSinceAura.current = 0;
     setNextPlan(planFor(1));
+    setRunKey((n) => n + 1);
   }, [commit]);
 
   const tableReady = useCallback(() => setReady(true), []);
@@ -1918,6 +1936,20 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
           </p>
         </div>
       )}
+
+      {count ? (
+        <div
+          className="pointer-events-none absolute inset-x-0 top-[52%] z-10 flex justify-center"
+          aria-hidden="true"
+        >
+          <span
+            key={count}
+            className="countdown-pop select-none font-display text-[clamp(28px,5.5vw,75px)] font-black leading-none text-[#f6e9c9] [text-shadow:0_7px_0_rgba(9,24,18,0.55),0_20px_44px_rgba(0,0,0,0.5)]"
+          >
+            {count}
+          </span>
+        </div>
+      ) : null}
 
       {status !== "playing" ? <EndWall won={status === "won"} onRestart={restart} /> : null}
     </div>
