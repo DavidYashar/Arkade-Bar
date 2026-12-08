@@ -179,6 +179,16 @@ const BURST: Record<
   },
 };
 
+/** The aura brick's own burst: violet and white, so the prize reads as it breaks. */
+const AURA_BURST = {
+  colors: ["#f0e6ff", "#c39bff", "#8b5cf6", "#ffffff"],
+  count: 22,
+  speed: 2.3,
+  size: 0.013,
+  life: 0.78,
+  gravity: 2.4,
+};
+
 const BOUNCE_BOOST: Record<BrickKind, number> = {
   clay: 1.12,
   stone: 1.15,
@@ -220,6 +230,10 @@ const HANDLER_HALF = 0.23;
 const TRAIL_POINTS = 26;
 const TRAIL_LIFE = 0.26;
 
+/** One brick in every five rows carries the aura, and taking it lights the ball. */
+const AURA_ROW_EVERY = 5;
+const AURA_MS = 12000;
+
 
 
 function seeded(seed: number): () => number {
@@ -249,7 +263,7 @@ function weightedKind(random: () => number): BrickKind {
 let nextId = 1;
 
 /** A row of bricks at a given row index, with a weighted mix of materials. */
-function makeRow(row: number, random: () => number, plan: RowPlan = "noise"): Brick[] {
+function buildRow(row: number, random: () => number, plan: RowPlan = "noise"): Brick[] {
   const out: Brick[] = [];
   const add = (col: number, kind: BrickKind, hp = BRICK_HP[kind]) => {
     out.push({ id: nextId++, kind, row, col, hp });
@@ -306,6 +320,19 @@ function boostBallOnBlast() {
   ball.setLinvel({ x: v.x * k, y: v.y, z: v.z * k }, true);
 }
 
+/**
+ * A row, with the aura brick marked if this is its row. The aura brick is always one hit,
+ * so the prize is reachable whatever course it lands in.
+ */
+function makeRow(row: number, random: () => number, plan: RowPlan = "noise", aura = false): Brick[] {
+  const out = buildRow(row, random, plan);
+  if (aura && out.length > 0) {
+    const pick = Math.floor(random() * out.length);
+    out[pick] = { ...out[pick]!, aura: true, hp: 1 };
+  }
+  return out;
+}
+
 function makeWall(): Brick[] {
   const random = seeded(0x5b21c);
   const out: Brick[] = [];
@@ -318,6 +345,10 @@ function makeWall(): Brick[] {
   deal.forEach((kind, i) => {
     if (i < out.length) out[i] = { ...out[i]!, kind, hp: BRICK_HP[kind] };
   });
+
+  // The opening wall is five rows, so it owes the player one aura brick.
+  const crown = Math.floor(random() * out.length);
+  out[crown] = { ...out[crown]!, aura: true, hp: 1 };
   return out;
 }
 
@@ -351,6 +382,8 @@ const shared = {
   handlerZ: 0,
   handlerBody: null as RAPIER.RigidBody | null,
   ballBody: null as RAPIER.RigidBody | null,
+  /** When the ball's aura runs out. Zero means the ball is plain. */
+  auraUntil: 0,
 };
 
 // ------------------------------------------------------------------ small pieces
@@ -410,6 +443,49 @@ function Cracks({ level }: { level: number }) {
   );
 }
 
+/** The aura brick's own material: violet stone, lit from inside. */
+let auraMaterial: THREE.MeshStandardMaterial | null = null;
+
+function getAuraMaterial(): THREE.MeshStandardMaterial {
+  if (!auraMaterial) {
+    auraMaterial = new THREE.MeshStandardMaterial({
+      color: "#241539",
+      emissive: "#a06bff",
+      emissiveIntensity: 1.6,
+      roughness: 0.34,
+      metalness: 0.5,
+    });
+  }
+  return auraMaterial;
+}
+
+/** A shell of light around the aura brick, breathing so it reads across a full wall. */
+function AuraShell() {
+  const shell = useRef<THREE.MeshBasicMaterial>(null);
+  const crown = useRef<THREE.Mesh>(null);
+
+  useFrame(() => {
+    const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 1000 * 2.4);
+    if (shell.current) shell.current.opacity = 0.14 + pulse * 0.22;
+    if (crown.current) crown.current.scale.setScalar(0.96 + pulse * 0.12);
+  });
+
+  return (
+    <mesh ref={crown}>
+      <boxGeometry args={[BRICK.d * 1.16, BRICK.h * 1.3, BRICK.w * 1.14]} />
+      <meshBasicMaterial
+        ref={shell}
+        color="#c39bff"
+        transparent
+        opacity={0.2}
+        depthWrite={false}
+        blending={THREE.AdditiveBlending}
+        toneMapped={false}
+      />
+    </mesh>
+  );
+}
+
 function BrickMesh({ brick }: { brick: Brick }) {
   const materials = useMemo(() => getBrickMaterials(), []);
   const maxHp = BRICK_HP[brick.kind];
@@ -424,17 +500,18 @@ function BrickMesh({ brick }: { brick: Brick }) {
       castShadow
       receiveShadow
     >
-      <primitive object={materials[brick.kind]} attach="material" />
-      {brick.kind === "keg" ? <KegBands /> : null}
-      {brick.kind === "iron" ? <Rivets /> : null}
-      {damage > 0 ? <Cracks level={damage} /> : null}
+      <primitive object={brick.aura ? getAuraMaterial() : materials[brick.kind]} attach="material" />
+      {brick.aura ? <AuraShell /> : null}
+      {!brick.aura && brick.kind === "keg" ? <KegBands /> : null}
+      {!brick.aura && brick.kind === "iron" ? <Rivets /> : null}
+      {!brick.aura && damage > 0 ? <Cracks level={damage} /> : null}
     </RoundedBox>
   );
 }
 
 /** A material-specific burst. Purely visual: it never damages neighbours. */
-function Burst({ kind, x, z }: { kind: BrickKind; x: number; z: number }) {
-  const style = BURST[kind];
+function Burst({ kind, x, z, aura = false }: { kind: BrickKind; x: number; z: number; aura?: boolean }) {
+  const style = aura ? AURA_BURST : BURST[kind];
   const meshes = useRef<THREE.Mesh[]>([]);
   const elapsed = useRef(0);
 
@@ -759,8 +836,7 @@ function Physics({
         (window as unknown as { __brickBall?: unknown }).__brickBall = ballBody;
         (window as unknown as { __brickTrail?: () => unknown }).__brickTrail = () => ({
           sparks: trailSoup.current.length,
-          head: trailSoup.current[0],
-          tail: trailSoup.current[trailSoup.current.length - 1],
+          auraMsLeft: Math.max(0, Math.round(shared.auraUntil - performance.now())),
         });
       }
 
@@ -990,12 +1066,24 @@ function Physics({
       mesh.current.quaternion.set(r.x, r.y, r.z, r.w);
     }
 
-    // The orb's own light and halo travel with it, and the trail is the path the ball
-    // has just covered: a ring of sparks that age out over TRAIL_LIFE.
-    if (orbLight.current) orbLight.current.position.set(t.x, t.y, t.z);
+    // The ball is a plain marble until the aura brick is taken: the light, the halo and
+    // the tail are the reward, not the resting state.
+    const now = performance.now();
+    const lit = now < shared.auraUntil;
+    const warm = Math.min(1, Math.max(0, (shared.auraUntil - now) / 900));
+    if (mesh.current) {
+      const material = mesh.current.material as THREE.MeshPhysicalMaterial;
+      material.emissiveIntensity = lit ? 0.5 + warm * 0.5 : 0;
+    }
+    if (orbLight.current) {
+      orbLight.current.position.set(t.x, t.y, t.z);
+      orbLight.current.intensity = lit ? 0.7 : 0;
+    }
     if (halo.current) {
       halo.current.position.set(t.x, t.y, t.z);
       halo.current.quaternion.copy(camera.quaternion);
+      halo.current.visible = lit;
+      (halo.current.material as THREE.MeshBasicMaterial).opacity = 0.35 + warm * 0.3;
     }
 
     const soup = trailSoup.current;
@@ -1011,8 +1099,8 @@ function Physics({
     if (node) {
       const position = node.geometry.getAttribute("position") as THREE.BufferAttribute;
       const colour = node.geometry.getAttribute("color") as THREE.BufferAttribute;
-      // A faster ball leaves a brighter, longer tail.
-      const strength = Math.min(1, Math.hypot(vel.x, vel.z) / 5.5);
+      // A faster ball leaves a brighter, longer tail, and only an aura leaves one at all.
+      const strength = lit ? Math.min(1, Math.hypot(vel.x, vel.z) / 5.5) : 0;
       for (let i = 0; i < TRAIL_POINTS; i += 1) {
         const spark = soup[i];
         const fade = spark ? Math.max(0, 1 - spark.age / TRAIL_LIFE) : 0;
@@ -1293,6 +1381,7 @@ interface Boom {
   x: number;
   z: number;
   until: number;
+  aura?: boolean;
 }
 
 type Status = "playing" | "won" | "lost";
@@ -1333,7 +1422,7 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
       }
       const rows: Record<number, string> = {};
       for (const b of bricksRef.current) {
-        rows[b.row] = `${rows[b.row] ?? ""}${b.col}.${b.kind[0]}${b.hp} `;
+        rows[b.row] = `${rows[b.row] ?? ""}${b.col}.${b.kind[0]}${b.hp}${b.aura ? "*" : ""} `;
       }
       return { counts, hp, rows };
     };
@@ -1352,6 +1441,8 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
   /** The course of the row that will arrive next, so the readout can warn. */
   const [nextPlan, setNextPlan] = useState<RowPlan>(() => planFor(1));
   const rowSerial = useRef(0);
+  /** Rows since the last aura brick: the wall keeps exactly one in every five. */
+  const rowsSinceAura = useRef(0);
   /** A phone gets the bare bed and a flat readout instead of the cabinet. */
   const [coarse] = useState(() => typeof window !== "undefined"
     && window.matchMedia("(pointer: coarse)").matches);
@@ -1402,6 +1493,7 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
           x: rowX(b.row),
           z: colZ(b.col),
           until: now + 1200,
+          aura: b.aura,
         })),
       ]);
       setScore((s) => s + doomed.reduce((sum, b) => sum + BRICK_POINTS[b.kind], 0));
@@ -1409,6 +1501,8 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
       // Crossing a step shortens the row already on its way, not just the next one.
       const pace = rowIntervalFor(destroyed.current) * 1000;
       if (deadline.current - Date.now() > pace) deadline.current = Date.now() + pace;
+
+      if (doomed.some((b) => b.aura)) shared.auraUntil = performance.now() + AURA_MS;
 
       const cleared = new Set(doomed.map((b) => b.id));
       const left = current.filter((b) => !cleared.has(b.id));
@@ -1421,13 +1515,28 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
     [commit],
   );
 
+  // Fires the aura brick's hit without needing to reach it, so the reward can be
+  // checked from the console.
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    (window as unknown as { __brickHitAura?: () => unknown }).__brickHitAura = () => {
+      const aura = bricksRef.current.find((b) => b.aura);
+      if (!aura) return null;
+      hit(aura.id);
+      return aura.id;
+    };
+  }, [hit]);
+
   // Advance the wall: a fresh row at the far end, everything else one row closer.
   const spawnRow = useCallback(() => {
     if (statusRef.current !== "playing") return;
     rowSerial.current += 1;
+    rowsSinceAura.current += 1;
+    const carriesAura = rowsSinceAura.current >= AURA_ROW_EVERY;
+    if (carriesAura) rowsSinceAura.current = 0;
     const plan = planFor(rowSerial.current);
     const shifted = bricksRef.current.map((b) => ({ ...b, row: b.row + 1 }));
-    const fresh = makeRow(0, Math.random, plan);
+    const fresh = makeRow(0, Math.random, plan, carriesAura);
     const next = [...shifted, ...fresh];
     setNextPlan(planFor(rowSerial.current + 1));
     brickAudio.rowAdvance();
@@ -1472,6 +1581,7 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
     deadline.current = Date.now() + ROW_SECONDS * 1000;
     setNextRowIn(ROW_SECONDS);
     rowSerial.current = 0;
+    rowsSinceAura.current = 0;
     setNextPlan(planFor(1));
   }, [commit]);
 
@@ -1542,7 +1652,7 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
           <BrickMesh key={b.id} brick={b} />
         ))}
         {booms.map((b) => (
-          <Burst key={b.id} kind={b.kind} x={b.x} z={b.z} />
+          <Burst key={b.id} kind={b.kind} x={b.x} z={b.z} aura={b.aura} />
         ))}
 
         <Handler />

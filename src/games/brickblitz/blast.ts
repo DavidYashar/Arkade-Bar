@@ -14,6 +14,8 @@ export interface Brick {
   row: number;
   col: number;
   hp: number;
+  /** The one brick in five that carries the ball's aura. */
+  aura?: boolean;
 }
 
 /** A keg takes up to this many bricks with it, however long the chain runs. */
