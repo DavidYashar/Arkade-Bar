@@ -261,6 +261,10 @@ const AURA_ROW_EVERY = 5;
 const OIL_MS = 5000;
 const OIL_SLOW = 2 / 3;
 
+/** The opening seconds of a run: the ball moves at a third of its pace. */
+const WARM_MS = 3000;
+const WARM_SLOW = 1 / 3;
+
 /** The rising plate: the handler's length, half its thickness, two bricks tall. */
 const GATE_LEN = HANDLER_HALF * 2;
 const GATE_THICK = 0.035;
@@ -420,6 +424,8 @@ const shared = {
   gate: { slot: GATE_SLOTS[1]!, startedAt: 0 },
   /** When the oil on the ball dries off. */
   oiledUntil: 0,
+  /** When the run began, so the opening seconds can be played in slow motion. */
+  startedAt: 0,
 };
 
 // ------------------------------------------------------------------ small pieces
@@ -832,7 +838,8 @@ function Physics({
   const ghostRef = useRef(false);
   /** The rising plate's collider: solid only while it is out of the bed. */
   const gateCollider = useRef<RAPIER.Collider | null>(null);
-  const oiledRef = useRef(false);
+  /** The speed factor in force last frame, so a drop can be applied at once. */
+  const speedRef = useRef(1);
   const frozenRef = useRef(frozen);
   const [ready, setReady] = useState(false);
   const skin = useMemo(() => makeBallTexture(), []);
@@ -939,6 +946,7 @@ function Physics({
           sparks: trailSoup.current.length,
           auraMsLeft: Math.max(0, Math.round(shared.aura.until - performance.now())),
           oilMsLeft: Math.max(0, Math.round(shared.oiledUntil - performance.now())),
+          warmMsLeft: Math.max(0, Math.round(WARM_MS - (performance.now() - shared.startedAt))),
           stain: stain.current
             ? +((stain.current.material as THREE.MeshPhysicalMaterial).opacity).toFixed(2)
             : null,
@@ -1028,18 +1036,21 @@ function Physics({
     const b = body.current;
     if (!w || !b) return;
 
-    // Oil on the ball: the whole speed band drops to two thirds, and the speed it was
-    // carrying is scaled down the moment the mark lands, not gradually.
-    {
-      const now = performance.now();
-      const oiled = now < shared.oiledUntil;
-      if (oiled !== oiledRef.current) {
-        oiledRef.current = oiled;
-        if (oiled) {
-          const v = b.linvel();
-          b.setLinvel({ x: v.x * OIL_SLOW, y: 0, z: v.z * OIL_SLOW }, true);
-        }
+    // How fast the ball is allowed to run: a third for the first three seconds of a run,
+    // two thirds while oil is on it. When the factor drops, the ball's speed drops with
+    // it at once; when it comes back, the normal floor picks the pace up again.
+    const now = performance.now();
+    const speedFactor = Math.min(
+      now - shared.startedAt < WARM_MS ? WARM_SLOW : 1,
+      now < shared.oiledUntil ? OIL_SLOW : 1,
+    );
+    if (speedFactor !== speedRef.current) {
+      if (speedFactor < speedRef.current) {
+        const k = speedFactor / speedRef.current;
+        const v = b.linvel();
+        b.setLinvel({ x: v.x * k, y: 0, z: v.z * k }, true);
       }
+      speedRef.current = speedFactor;
     }
 
     {
@@ -1074,9 +1085,8 @@ function Physics({
       z: shared.handlerZ,
     });
 
-    const oiled = performance.now() < shared.oiledUntil;
-    const minSpeed = oiled ? MIN_SPEED * OIL_SLOW : MIN_SPEED;
-    const maxSpeed = oiled ? MAX_SPEED * OIL_SLOW : MAX_SPEED;
+    const minSpeed = MIN_SPEED * speedFactor;
+    const maxSpeed = MAX_SPEED * speedFactor;
 
     if (!frozenRef.current) {
       const approach = b.linvel();
@@ -1141,7 +1151,7 @@ function Physics({
           { x: HANDLER_X - 0.14, y: FELT_TOP + BALL_R, z: shared.handlerZ },
           true,
         );
-        b.setLinvel({ x: -BALL_SPEED, y: 0, z: 0 }, true);
+        b.setLinvel({ x: -BALL_SPEED * speedFactor, y: 0, z: 0 }, true);
       }
     }
 
@@ -1223,7 +1233,6 @@ function Physics({
 
     // The ball is a plain marble until the aura brick is taken: the light, the halo and
     // the tail are the reward, not the resting state.
-    const now = performance.now();
     const lit = isAuraLive(shared.aura, now);
     const warm = Math.min(1, Math.max(0, (shared.aura.until - now) / 900));
     if (mesh.current) {
@@ -1715,6 +1724,12 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
     };
   }, [hit]);
 
+  // The ball eases in: the three seconds after the table is handed over run at a third.
+  useEffect(() => {
+    if (loading) return;
+    shared.startedAt = performance.now();
+  }, [loading]);
+
   // The plate keeps its own beat: a new place every ten seconds, five seconds up.
   useEffect(() => {
     if (status !== "playing" || loading) return;
@@ -1772,6 +1787,7 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
     if (ball) {
       ball.setTranslation({ x: 0.42, y: FELT_TOP + BALL_R, z: 0.3 }, true);
       ball.setLinvel({ x: -BALL_SPEED, y: 0, z: -0.4 }, true);
+      shared.startedAt = performance.now();
     }
     destroyed.current = 0;
     commit(makeWall());
