@@ -48,7 +48,7 @@ const ROW_STEP_SECONDS = 2;
 const rowIntervalFor = (destroyed: number) =>
   Math.max(ROW_FLOOR, ROW_SECONDS - ROW_STEP_SECONDS * Math.floor(destroyed / ROW_STEP_BRICKS));
 
-import { isAuraLive, takeAura, wallSpendsAura, type Aura } from './aura';
+import { hitDestroys, isAuraLive, takeAura, wallSpendsAura, type Aura } from './aura';
 import { BLAST_CAP, blastFrom, type Brick, type BrickKind } from './blast';
 
 export { blastFrom };
@@ -1493,7 +1493,8 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
       w.__hits = w.__hits ?? {};
       w.__hits[brick.kind] = (w.__hits[brick.kind] ?? 0) + 1;
 
-      if (brick.hp > 1) {
+      // A ghosting ball does not chip: it goes through, whatever the brick's hit points.
+      if (!hitDestroys(shared.aura, performance.now(), brick.hp)) {
         brickAudio.brick(brick.kind, false);
         commit(current.map((b) => (b.id === id ? { ...b, hp: b.hp - 1 } : b)));
         return;
