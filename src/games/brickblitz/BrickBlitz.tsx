@@ -207,7 +207,12 @@ const BRICK_BOUNCE: Record<BrickKind, { restitution: number; friction: number }>
 };
 
 const HANDLER_BOOST = 1.2;
-const CUSHION_BOOST = 1.06;
+/**
+ * Walls are registered in the boost table with this mark so the code can recognise a
+ * cushion. It is deliberately falsy: a wall no longer adds speed, because a long rally
+ * used to accelerate on every rail until the ball was rattling at the ceiling.
+ */
+const WALL_MARK = 0;
 
 const BALL_R = 0.042;
 /** Past this the ball has left the felt: the player missed it and the run is over. */
@@ -219,11 +224,12 @@ const MAX_SPEED = 7;
 
 const HANDLER_X = 0.86;
 /**
- * A side cushion never sends the ball back with less than this share of its
- * speed along the table. Without it a ball can arrive almost parallel to the
- * cushion and shuttle left and right at full speed, never coming back down.
+ * A side cushion never sends the ball back with less than this share of its speed along
+ * the table, which is 37 degrees off the cushion. At 0.35 the angle was 20 degrees, so a
+ * crossing advanced the ball only 0.59 m on a 2.24 m table and a shallow shot rattled
+ * side to side four times before it went anywhere.
  */
-const SIDE_MIN_X = 0.35;
+const SIDE_MIN_X = 0.6;
 const HANDLER_Y = FELT_TOP + 0.032;
 const HANDLER_HALF = 0.23;
 
@@ -806,7 +812,7 @@ function Physics({
             .setFriction(0.2)
             .setRestitution(0.92),
         );
-        boostByHandle.current.set(collider.handle, CUSHION_BOOST);
+        boostByHandle.current.set(collider.handle, WALL_MARK);
         return collider.handle;
       };
 
@@ -985,7 +991,7 @@ function Physics({
           const boost = boostByHandle.current.get(other);
 
           // The first wall the wrecking ball touches spends the aura.
-          if (boost === CUSHION_BOOST) shared.auraUntil = 0;
+          if (boost === WALL_MARK) shared.auraUntil = 0;
           if (boost) {
             const v = b.linvel();
             const speed = Math.hypot(v.x, v.z);
