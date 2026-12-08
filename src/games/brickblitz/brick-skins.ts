@@ -8,7 +8,7 @@
 
 import * as THREE from "three";
 
-export type BrickSurface = "clay" | "stone" | "keg" | "gold" | "glass" | "iron";
+export type BrickSurface = "clay" | "stone" | "keg" | "gold" | "glass" | "iron" | "oil";
 
 function rng(seed: number): () => number {
   let a = seed >>> 0;
@@ -191,6 +191,34 @@ export function makeBrickTextures(kind: BrickSurface, size = 128): BrickTextures
       rctx.fillStyle = "#c8c8c8";
       rctx.fillRect(0, 0, size, size);
       speckles(rctx, size, random, 200, ["#eeeeee", "#a8a8a8"], 2);
+      return {
+        map: finish(colorCanvas),
+        roughnessMap: greyFinish(roughCanvas),
+        bumpMap: greyFinish(roughCanvas),
+      };
+    }
+
+    case "oil": {
+      // Black oil: a near-black base that never dries, with slow wet slicks over it.
+      ctx.fillStyle = "#07080a";
+      ctx.fillRect(0, 0, size, size);
+      grain(ctx, size, random, 0.05);
+      for (let i = 0; i < 30; i += 1) {
+        ctx.strokeStyle =
+          random() > 0.6 ? "rgba(96,110,128,0.30)" : "rgba(30,38,48,0.55)";
+        ctx.lineWidth = 2 + random() * 7;
+        ctx.beginPath();
+        for (let x = 0; x <= size; x += 10) {
+          const y = random() * size;
+          if (x === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y + (random() - 0.5) * 9);
+        }
+        ctx.stroke();
+      }
+      // Wet means smooth everywhere: the roughness map stays near black.
+      rctx.fillStyle = "#101010";
+      rctx.fillRect(0, 0, size, size);
+      speckles(rctx, size, random, 70, ["#242424", "#040404"], 2);
       return {
         map: finish(colorCanvas),
         roughnessMap: greyFinish(roughCanvas),

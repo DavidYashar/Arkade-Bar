@@ -6,7 +6,7 @@
  * both a frame spike and a way to skip the game.
  */
 
-export type BrickKind = "clay" | "stone" | "keg" | "gold" | "glass" | "iron";
+export type BrickKind = "clay" | "stone" | "keg" | "gold" | "glass" | "iron" | "oil";
 
 export interface Brick {
   id: number;

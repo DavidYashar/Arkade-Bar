@@ -129,3 +129,54 @@ export function makeGlowTexture(size = 128): THREE.CanvasTexture {
   texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
 }
+/**
+ * The oil slick: patches of black that leave the marble showing through, so a stained
+ * ball still reads as the same ball. Transparent everywhere the slick is not.
+ */
+export function makeOilTexture(size = 512): THREE.CanvasTexture {
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d")!;
+  ctx.clearRect(0, 0, size, size);
+
+  let seed = 0x9e3779b9;
+  const random = () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  };
+
+  for (let i = 0; i < 34; i += 1) {
+    const x = random() * size;
+    const y = random() * size;
+    const r = 12 + random() * 52;
+    const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
+    grad.addColorStop(0, "rgba(6,7,9,0.96)");
+    grad.addColorStop(0.6, "rgba(10,12,16,0.72)");
+    grad.addColorStop(1, "rgba(10,12,16,0)");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Thin runs between the patches, so the coat looks poured rather than spotted.
+  for (let i = 0; i < 16; i += 1) {
+    ctx.strokeStyle = "rgba(8,9,12,0.55)";
+    ctx.lineWidth = 3 + random() * 9;
+    ctx.beginPath();
+    let x = random() * size;
+    let y = random() * size;
+    ctx.moveTo(x, y);
+    for (let s = 0; s < 6; s += 1) {
+      x += (random() - 0.5) * size * 0.35;
+      y += (random() - 0.5) * size * 0.35;
+      ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}

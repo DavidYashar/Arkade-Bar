@@ -8,7 +8,7 @@
 
 import { isGameMuted, onGameMute } from '@/lib/gameSound';
 
-export type BrickKind = "clay" | "stone" | "glass" | "keg" | "gold" | "iron";
+export type BrickKind = "clay" | "stone" | "glass" | "keg" | "gold" | "iron" | "oil";
 
 export class BrickAudio {
   private ctx: AudioContext | null = null;
@@ -411,6 +411,11 @@ export class BrickAudio {
         this.tone(at, 820, 0.26, 0.09, "square");
         this.tone(at, 1270, 0.2, 0.06, "square");
         this.burst(at, 0.03, 2600, 0.1, 1.8);
+        break;
+      case "oil":
+        // A wet slap: soft noise that sinks, with no ring to it.
+        this.burst(at, 0.08, 240, 0.16, 0.6);
+        this.tone(at, 175, 0.3, 0.16, "sine", 62);
         break;
     }
 

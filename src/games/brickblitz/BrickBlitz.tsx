@@ -13,7 +13,7 @@ import { ReadySignal } from "@/arcade/ReadySignal";
 import { MuteButton } from "@/arcade/MuteButton";
 import { drawLcdBacklight, drawLcdDigits, lcdInk } from "@/arcade/lcd";
 
-import { makeBallTexture, makeGlowTexture, makeShadowTexture } from './ball-skin';
+import { makeBallTexture, makeGlowTexture, makeOilTexture, makeShadowTexture } from './ball-skin';
 import { makeBrickTextures } from './brick-skins';
 import { makeWoodTextures } from './wood';
 import { EndWall } from './EndWall';
@@ -77,6 +77,7 @@ const BRICK_WEIGHTS: { kind: BrickKind; weight: number }[] = [
   { kind: "keg", weight: 8 },
   { kind: "gold", weight: 6 },
   { kind: "iron", weight: 4 },
+  { kind: "oil", weight: 9 },
 ];
 
 const BRICK_HP: Record<BrickKind, number> = {
@@ -86,6 +87,7 @@ const BRICK_HP: Record<BrickKind, number> = {
   gold: 1,
   stone: 2,
   iron: 3,
+  oil: 1,
 };
 
 const BRICK_POINTS: Record<BrickKind, number> = {
@@ -95,6 +97,7 @@ const BRICK_POINTS: Record<BrickKind, number> = {
   keg: 40,
   gold: 50,
   iron: 60,
+  oil: 20,
 };
 
 interface BrickLook {
@@ -122,6 +125,7 @@ const BRICK_LOOK: Record<BrickKind, BrickLook> = {
     envMapIntensity: 1.2,
   },
   iron: { roughness: 0.42, metalness: 0.95, bumpScale: 0.012, envMapIntensity: 1.1 },
+  oil: { roughness: 0.07, metalness: 0.55, bumpScale: 0.008, envMapIntensity: 1.9 },
 };
 
 /** How each material comes apart. Colour, count, speed and life of its burst. */
@@ -177,6 +181,14 @@ const BURST: Record<
     life: 0.8,
     gravity: 4.6,
   },
+  oil: {
+    colors: ["#0d0f12", "#1d232b", "#39424e", "#050607"],
+    count: 12,
+    speed: 1.0,
+    size: 0.019,
+    life: 0.85,
+    gravity: 3.2,
+  },
 };
 
 /** The aura brick's own burst: violet and white, so the prize reads as it breaks. */
@@ -196,6 +208,7 @@ const BOUNCE_BOOST: Record<BrickKind, number> = {
   gold: 1.18,
   glass: 1.24,
   iron: 1.3,
+  oil: 1.04,
 };
 
 const BRICK_BOUNCE: Record<BrickKind, { restitution: number; friction: number }> = {
@@ -205,6 +218,7 @@ const BRICK_BOUNCE: Record<BrickKind, { restitution: number; friction: number }>
   keg: { restitution: 0.4, friction: 0.5 },
   gold: { restitution: 0.62, friction: 0.28 },
   iron: { restitution: 0.94, friction: 0.18 },
+  oil: { restitution: 0.16, friction: 0.9 },
 };
 
 const HANDLER_BOOST = 1.2;
@@ -242,6 +256,10 @@ const TRAIL_LIFE = 0.26;
 
 /** One brick in every five rows carries the aura, and taking it lights the ball. */
 const AURA_ROW_EVERY = 5;
+
+/** Oil on the ball: it runs at two thirds of its speed until this runs out. */
+const OIL_MS = 5000;
+const OIL_SLOW = 2 / 3;
 
 /** The rising plate: the handler's length, half its thickness, two bricks tall. */
 const GATE_LEN = HANDLER_HALF * 2;
@@ -355,7 +373,7 @@ function makeWall(): Brick[] {
   // The opening wall is generated from a fixed seed, and that seed happened to produce
   // no glass at all. Every material should be represented, so the opening row is dealt
   // one of each before the weighted mix fills the rest.
-  const deal: BrickKind[] = ["clay", "stone", "glass", "keg", "gold", "iron"];
+  const deal: BrickKind[] = ["clay", "stone", "glass", "keg", "gold", "iron", "oil"];
   deal.forEach((kind, i) => {
     if (i < out.length) out[i] = { ...out[i]!, kind, hp: BRICK_HP[kind] };
   });
@@ -400,6 +418,8 @@ const shared = {
   aura: { until: 0 } as Aura,
   /** Where the plate last came up, and when it started to rise. */
   gate: { slot: GATE_SLOTS[1]!, startedAt: 0 },
+  /** When the oil on the ball dries off. */
+  oiledUntil: 0,
 };
 
 // ------------------------------------------------------------------ small pieces
@@ -784,6 +804,7 @@ function Physics({
   const mesh = useRef<Mesh>(null);
   const shadow = useRef<Mesh>(null);
   const halo = useRef<THREE.Mesh>(null);
+  const stain = useRef<THREE.Mesh>(null);
   const orbLight = useRef<THREE.PointLight>(null);
   const trail = useRef<THREE.Points>(null);
   const trailSoup = useRef<{ x: number; y: number; z: number; age: number }[]>([]);
@@ -811,11 +832,13 @@ function Physics({
   const ghostRef = useRef(false);
   /** The rising plate's collider: solid only while it is out of the bed. */
   const gateCollider = useRef<RAPIER.Collider | null>(null);
+  const oiledRef = useRef(false);
   const frozenRef = useRef(frozen);
   const [ready, setReady] = useState(false);
   const skin = useMemo(() => makeBallTexture(), []);
   const shadowTex = useMemo(() => makeShadowTexture(), []);
   const glow = useMemo(() => makeGlowTexture(), []);
+  const slick = useMemo(() => makeOilTexture(), []);
   const trailPositions = useMemo(() => new Float32Array(TRAIL_POINTS * 3), []);
   const trailColours = useMemo(() => new Float32Array(TRAIL_POINTS * 3), []);
 
@@ -915,6 +938,10 @@ function Physics({
         (window as unknown as { __brickTrail?: () => unknown }).__brickTrail = () => ({
           sparks: trailSoup.current.length,
           auraMsLeft: Math.max(0, Math.round(shared.aura.until - performance.now())),
+          oilMsLeft: Math.max(0, Math.round(shared.oiledUntil - performance.now())),
+          stain: stain.current
+            ? +((stain.current.material as THREE.MeshPhysicalMaterial).opacity).toFixed(2)
+            : null,
         });
       }
 
@@ -1001,6 +1028,20 @@ function Physics({
     const b = body.current;
     if (!w || !b) return;
 
+    // Oil on the ball: the whole speed band drops to two thirds, and the speed it was
+    // carrying is scaled down the moment the mark lands, not gradually.
+    {
+      const now = performance.now();
+      const oiled = now < shared.oiledUntil;
+      if (oiled !== oiledRef.current) {
+        oiledRef.current = oiled;
+        if (oiled) {
+          const v = b.linvel();
+          b.setLinvel({ x: v.x * OIL_SLOW, y: 0, z: v.z * OIL_SLOW }, true);
+        }
+      }
+    }
+
     {
       const at = b.translation();
       if (at.x > DRAIN_X) drainRef.current();
@@ -1033,6 +1074,10 @@ function Physics({
       z: shared.handlerZ,
     });
 
+    const oiled = performance.now() < shared.oiledUntil;
+    const minSpeed = oiled ? MIN_SPEED * OIL_SLOW : MIN_SPEED;
+    const maxSpeed = oiled ? MAX_SPEED * OIL_SLOW : MAX_SPEED;
+
     if (!frozenRef.current) {
       const approach = b.linvel();
       incoming.current = Math.hypot(approach.x, approach.z);
@@ -1058,7 +1103,7 @@ function Physics({
             const v = b.linvel();
             const speed = Math.hypot(v.x, v.z);
             if (speed > 0.02) {
-              const target = Math.min(MAX_SPEED, Math.max(MIN_SPEED, incoming.current * boost));
+              const target = Math.min(maxSpeed, Math.max(minSpeed, incoming.current * boost));
               const k = target / speed;
               b.setLinvel({ x: v.x * k, y: v.y, z: v.z * k }, true);
             }
@@ -1088,8 +1133,8 @@ function Physics({
 
       const v = b.linvel();
       const speed = Math.hypot(v.x, v.z);
-      if (speed > 0.05 && speed < MIN_SPEED) {
-        const k = MIN_SPEED / speed;
+      if (speed > 0.05 && speed < minSpeed) {
+        const k = minSpeed / speed;
         b.setLinvel({ x: v.x * k, y: v.y, z: v.z * k }, true);
       } else if (speed <= 0.05) {
         b.setTranslation(
@@ -1189,6 +1234,13 @@ function Physics({
       orbLight.current.position.set(t.x, t.y, t.z);
       orbLight.current.intensity = lit ? 0.7 : 0;
     }
+    if (stain.current) {
+      const oilLeft = shared.oiledUntil - now;
+      const wet = oilLeft > 0 ? Math.min(1, oilLeft / 400) : 0;
+      stain.current.position.set(t.x, t.y, t.z);
+      stain.current.visible = wet > 0.01;
+      (stain.current.material as THREE.MeshPhysicalMaterial).opacity = wet;
+    }
     if (halo.current) {
       halo.current.position.set(t.x, t.y, t.z);
       halo.current.quaternion.copy(camera.quaternion);
@@ -1243,6 +1295,21 @@ function Physics({
           clearcoat={1}
           clearcoatRoughness={0.08}
           envMapIntensity={1.2}
+        />
+      </mesh>
+      <mesh ref={stain} position={[0.42, FELT_TOP + BALL_R, 0.3]} visible={false}>
+        <sphereGeometry args={[BALL_R * 1.004, 64, 48]} />
+        <meshPhysicalMaterial
+          map={slick}
+          transparent
+          opacity={0}
+          depthWrite={false}
+          color="#14171b"
+          roughness={0.06}
+          metalness={0.4}
+          clearcoat={1}
+          clearcoatRoughness={0.04}
+          envMapIntensity={1.6}
         />
       </mesh>
       <mesh ref={halo} position={[0.42, FELT_TOP + BALL_R, 0.3]}>
@@ -1581,6 +1648,8 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
       const current = bricksRef.current;
       const brick = current.find((b) => b.id === id);
       if (!brick) return;
+      // Oil leaves its mark: the ball runs heavy for five seconds whatever happens next.
+      if (brick.kind === "oil") shared.oiledUntil = performance.now() + OIL_MS;
 
       const w = window as unknown as { __hits?: Record<string, number> };
       w.__hits = w.__hits ?? {};
