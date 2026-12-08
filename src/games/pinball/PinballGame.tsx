@@ -123,7 +123,12 @@ const BED_SECTIONS = [
 const FLIP_REST = 0.785;
 const FLIP_SWING = 0.524 * 1.5;
 const DOWNHILL = 1.5;
-const MAX_SPEED = 4.6;
+/**
+ * One number for the pace of the whole table. Every speed the table sets runs through it,
+ * including the downhill pull, so the ball can be retuned without hunting constants.
+ */
+const SPEED = 0.8;
+const MAX_SPEED = 4.6 * SPEED;
 
 const FLIPPER = { len: 0.1, thick: 0.014, width: 0.028 };
 const FLIP_SPEED = 26;
@@ -885,7 +890,7 @@ const ARROW_LIT_MS = 260;
 /** A ball over an arrow is fired at the wall that arrow points at. */
 const ARROW_REACH = 0.055;
 const ARROW_COOLDOWN_MS = 420;
-const ARROW_SHOT_SPEED = 3.9;
+const ARROW_SHOT_SPEED = 3.9 * SPEED;
 /**
  * The arrows only answer a ball arriving from the flippers, so the ball has to be
  * travelling up the table (towards -x, since the drain is at +x). A ball on its way down
@@ -1290,7 +1295,7 @@ function Pinball({
       if (cancelled) return;
 
       // The table is flat on screen; the slope is this constant pull toward the player.
-      const w = new RAPIER.World({ x: DOWNHILL, y: -9.81, z: 0 });
+      const w = new RAPIER.World({ x: DOWNHILL * SPEED, y: -9.81, z: 0 });
       w.timestep = 1 / 240;
       const gate = new ShooterGate(w, PLAY.y, BALL_R);
       shooterGate.current = gate;
@@ -1614,7 +1619,7 @@ function Pinball({
           mode.current = "play";
           (window as unknown as { __fires?: number }).__fires =
             ((window as unknown as { __fires?: number }).__fires ?? 0) + 1;
-          const speed = launchSpeed(shared.charge);
+          const speed = launchSpeed(shared.charge) * SPEED;
           audio.launch(shared.charge);
           gate.open();
           ball.setLinvel({ x: -speed, y: 0, z: 0 }, true);
@@ -1717,7 +1722,7 @@ function Pinball({
       );
       const v = ball.linvel();
       const incoming = Math.hypot(v.x, v.z);
-      const outSpeed = Math.min(MAX_SPEED, Math.max(3.0, incoming * 0.85 + 2.2));
+      const outSpeed = Math.min(MAX_SPEED, Math.max(3.0 * SPEED, incoming * 0.85 + 2.2 * SPEED));
       ball.setLinvel({ x: dir.x * outSpeed, y: 0.2, z: dir.z * outSpeed }, true);
     });
   }, []);
@@ -1848,10 +1853,10 @@ function Pinball({
           const inward = slingSide > 0 ? -1 : 1;
           const railZ = slingSide > 0 ? 0.27 : -0.203;
           const plateZ = railZ - slingSide * 0.025;
-          const speed = 3.4 + Math.random() * 1.4;
+          const speed = (3.4 + Math.random() * 1.4) * SPEED;
           const spread = (Math.random() - 0.5) * (Math.PI * 0.72);
           const vz = Math.cos(spread) * inward * speed;
-          const vx = Math.sin(spread) * speed - 1.1;
+          const vx = Math.sin(spread) * speed - 1.1 * SPEED;
 
           // The ball is usually inside the plate when the contact fires; move it clear
           // first, or the solver spends the kick pushing it out of the geometry.
@@ -1926,7 +1931,7 @@ function Pinball({
 
         const boost = Math.min(
           MAX_SPEED,
-          Math.max(3.5, incoming * 1.2 + 1.2),
+          Math.max(3.5 * SPEED, incoming * 1.2 + 1.2 * SPEED),
         );
         const vx = Math.cos(angle) * boost;
         const vz = Math.sin(angle) * boost;
@@ -1952,7 +1957,7 @@ function Pinball({
         arrowCooldown.current[arrow.side] = now + 300;
 
         audio.chevron(arrow.side);
-        ball.setLinvel({ x: -0.55, y: 0.12, z: arrow.side * 2.8 }, true);
+        ball.setLinvel({ x: -0.55 * SPEED, y: 0.12, z: arrow.side * 2.8 * SPEED }, true);
       }
     }
 
@@ -1969,7 +1974,7 @@ function Pinball({
         if (stalled.current > 45) {
           stalled.current = 0;
           ball.setLinvel(
-            { x: -0.9 - Math.random() * 0.5, y: 0.1, z: (Math.random() - 0.5) * 1.2 },
+            { x: (-0.9 - Math.random() * 0.5) * SPEED, y: 0.1, z: (Math.random() - 0.5) * 1.2 * SPEED },
             true,
           );
         }
