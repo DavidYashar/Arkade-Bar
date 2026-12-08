@@ -48,6 +48,7 @@ const ROW_STEP_SECONDS = 2;
 const rowIntervalFor = (destroyed: number) =>
   Math.max(ROW_FLOOR, ROW_SECONDS - ROW_STEP_SECONDS * Math.floor(destroyed / ROW_STEP_BRICKS));
 
+import { isAuraLive, takeAura, wallSpendsAura, type Aura } from './aura';
 import { BLAST_CAP, blastFrom, type Brick, type BrickKind } from './blast';
 
 export { blastFrom };
@@ -238,7 +239,6 @@ const TRAIL_LIFE = 0.26;
 
 /** One brick in every five rows carries the aura, and taking it lights the ball. */
 const AURA_ROW_EVERY = 5;
-const AURA_MS = 12000;
 
 
 
@@ -388,8 +388,8 @@ const shared = {
   handlerZ: 0,
   handlerBody: null as RAPIER.RigidBody | null,
   ballBody: null as RAPIER.RigidBody | null,
-  /** When the ball's aura runs out. Zero means the ball is plain. */
-  auraUntil: 0,
+  /** The ball's aura: zero until an aura brick is taken. */
+  aura: { until: 0, since: 0 } as Aura,
 };
 
 // ------------------------------------------------------------------ small pieces
@@ -849,7 +849,7 @@ function Physics({
         (window as unknown as { __brickBall?: unknown }).__brickBall = ballBody;
         (window as unknown as { __brickTrail?: () => unknown }).__brickTrail = () => ({
           sparks: trailSoup.current.length,
-          auraMsLeft: Math.max(0, Math.round(shared.auraUntil - performance.now())),
+          auraMsLeft: Math.max(0, Math.round(shared.aura.until - performance.now())),
         });
       }
 
@@ -944,7 +944,7 @@ function Physics({
     // it ploughs the wall instead of bouncing off the first one it meets. The cushions
     // stay solid, and the first of those the ball touches ends the aura.
     {
-      const ghost = performance.now() < shared.auraUntil;
+      const ghost = isAuraLive(shared.aura, performance.now());
       if (ghost !== ghostRef.current) {
         ghostRef.current = ghost;
         for (const collider of colliderForBrick.current.values()) collider.setEnabled(!ghost);
@@ -980,7 +980,9 @@ function Physics({
           const boost = boostByHandle.current.get(other);
 
           // The first wall the wrecking ball touches spends the aura.
-          if (boost === WALL_MARK) shared.auraUntil = 0;
+          if (boost === WALL_MARK && wallSpendsAura(shared.aura, performance.now())) {
+            shared.aura = { until: 0, since: shared.aura.since };
+          }
           if (boost) {
             const v = b.linvel();
             const speed = Math.hypot(v.x, v.z);
@@ -1094,8 +1096,8 @@ function Physics({
     // The ball is a plain marble until the aura brick is taken: the light, the halo and
     // the tail are the reward, not the resting state.
     const now = performance.now();
-    const lit = now < shared.auraUntil;
-    const warm = Math.min(1, Math.max(0, (shared.auraUntil - now) / 900));
+    const lit = isAuraLive(shared.aura, now);
+    const warm = Math.min(1, Math.max(0, (shared.aura.until - now) / 900));
     if (mesh.current) {
       const material = mesh.current.material as THREE.MeshPhysicalMaterial;
       material.emissiveIntensity = lit ? 0.5 + warm * 0.5 : 0;
@@ -1525,7 +1527,7 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
       const pace = rowIntervalFor(destroyed.current) * 1000;
       if (deadline.current - Date.now() > pace) deadline.current = Date.now() + pace;
 
-      if (doomed.some((b) => b.aura)) shared.auraUntil = performance.now() + AURA_MS;
+      if (doomed.some((b) => b.aura)) shared.aura = takeAura(performance.now());
 
       const cleared = new Set(doomed.map((b) => b.id));
       const left = current.filter((b) => !cleared.has(b.id));
