@@ -49,6 +49,7 @@ const rowIntervalFor = (destroyed: number) =>
   Math.max(ROW_FLOOR, ROW_SECONDS - ROW_STEP_SECONDS * Math.floor(destroyed / ROW_STEP_BRICKS));
 
 import { hitDestroys, isAuraLive, takeAura, wallSpendsAura, type Aura } from './aura';
+import { GATE_CYCLE_MS, GATE_SLOTS, gateLift, nextSlot } from './gate';
 import { BLAST_CAP, blastFrom, type Brick, type BrickKind } from './blast';
 
 export { blastFrom };
@@ -242,6 +243,11 @@ const TRAIL_LIFE = 0.26;
 /** One brick in every five rows carries the aura, and taking it lights the ball. */
 const AURA_ROW_EVERY = 5;
 
+/** The rising plate: the handler's length, half its thickness, two bricks tall. */
+const GATE_LEN = HANDLER_HALF * 2;
+const GATE_THICK = 0.035;
+const GATE_H = BRICK.h * 2;
+
 
 
 function seeded(seed: number): () => number {
@@ -392,6 +398,8 @@ const shared = {
   ballBody: null as RAPIER.RigidBody | null,
   /** The ball's aura: zero until an aura brick is taken. */
   aura: { until: 0, since: 0 } as Aura,
+  /** Where the plate last came up, and when it started to rise. */
+  gate: { slot: GATE_SLOTS[1]!, startedAt: 0 },
 };
 
 // ------------------------------------------------------------------ small pieces
@@ -579,6 +587,50 @@ function Burst({ kind, x, z, aura = false }: { kind: BrickKind; x: number; z: nu
 }
 
 
+/** The hatch in the felt and the plate that rises out of it, on the same clock as its collider. */
+function IronGate() {
+  const plate = useRef<THREE.Mesh>(null);
+  const front = useRef<THREE.Mesh>(null);
+  const back = useRef<THREE.Mesh>(null);
+  const iron = useMemo(() => getBrickMaterials().iron, []);
+
+  useFrame(() => {
+    const lift = gateLift(performance.now() - shared.gate.startedAt);
+    const node = plate.current;
+    if (node) {
+      node.position.set(0, FELT_TOP - GATE_H / 2 + GATE_H * lift, shared.gate.slot);
+      node.visible = lift > 0.002;
+    }
+    // The leaves slide apart as the plate comes up, and close behind it.
+    if (front.current) front.current.position.x = -0.017 - lift * 0.07;
+    if (back.current) back.current.position.x = 0.017 + lift * 0.07;
+  });
+
+  return (
+    <group>
+      {/* the slot it comes out of */}
+      <mesh position={[0, FELT_TOP - 0.006, 0]} receiveShadow>
+        <boxGeometry args={[0.082, 0.012, GATE_LEN + 0.9]} />
+        <meshStandardMaterial color="#0e100d" roughness={0.9} metalness={0.35} />
+      </mesh>
+      {/* two steel leaves over it */}
+      <mesh ref={front} position={[-0.017, FELT_TOP - 0.001, 0]} castShadow>
+        <boxGeometry args={[0.034, 0.008, GATE_LEN + 0.9]} />
+        <meshStandardMaterial color="#3b4148" roughness={0.4} metalness={0.85} />
+      </mesh>
+      <mesh ref={back} position={[0.017, FELT_TOP - 0.001, 0]} castShadow>
+        <boxGeometry args={[0.034, 0.008, GATE_LEN + 0.9]} />
+        <meshStandardMaterial color="#454b53" roughness={0.4} metalness={0.85} />
+      </mesh>
+      {/* the plate itself */}
+      <mesh ref={plate} position={[0, FELT_TOP - GATE_H / 2, 0]} castShadow receiveShadow visible={false}>
+        <boxGeometry args={[GATE_THICK, GATE_H, GATE_LEN]} />
+        <primitive object={iron} attach="material" />
+      </mesh>
+    </group>
+  );
+}
+
 /** A neutral room probe, so metal bricks have something to reflect. */
 function EnvSetup() {
   const { gl, scene } = useThree();
@@ -757,6 +809,8 @@ function Physics({
   const drainRef = useRef(onDrained);
   /** True while the aura is eating the wall: bricks stop being solid. */
   const ghostRef = useRef(false);
+  /** The rising plate's collider: solid only while it is out of the bed. */
+  const gateCollider = useRef<RAPIER.Collider | null>(null);
   const frozenRef = useRef(frozen);
   const [ready, setReady] = useState(false);
   const skin = useMemo(() => makeBallTexture(), []);
@@ -814,6 +868,15 @@ function Physics({
       // The player's end has no cushion: a ball that gets past the handler rolls off the
       // felt and drops into the apron, which is the way a run is lost.
       wall(0.02, 0.05, BED.d / 2, -(BED.w / 2 + 0.02), BED.y + 0.05, 0);
+
+      // The rising plate is not a brick: it is never broken, it only turns the ball away.
+      gateCollider.current = w.createCollider(
+        RAPIER.ColliderDesc.cuboid(GATE_THICK / 2, GATE_H / 2, GATE_LEN / 2)
+          .setTranslation(0, FELT_TOP - GATE_H / 2, shared.gate.slot)
+          .setFriction(0.2)
+          .setRestitution(0.9),
+      );
+      gateCollider.current.setEnabled(false);
 
       const handlerBody = w.createRigidBody(
         RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(
@@ -879,6 +942,7 @@ function Physics({
       engaged.current.clear();
       shared.ballBody = null;
       shared.handlerBody = null;
+      gateCollider.current = null;
       world.current?.free();
       world.current = null;
       body.current = null;
@@ -940,6 +1004,16 @@ function Physics({
     {
       const at = b.translation();
       if (at.x > DRAIN_X) drainRef.current();
+    }
+
+    // The collider tracks the same lift the artwork reads.
+    {
+      const gate = gateCollider.current;
+      if (gate) {
+        const lift = gateLift(performance.now() - shared.gate.startedAt);
+        gate.setEnabled(lift > 0.02);
+        gate.setTranslation({ x: 0, y: FELT_TOP - GATE_H / 2 + GATE_H * lift, z: shared.gate.slot });
+      }
     }
 
     // While the aura burns, the ball is a wrecking ball: the bricks stop being solid, so
@@ -1466,6 +1540,16 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
       return { counts, hp, rows };
     };
     if (import.meta.env.DEV) {
+      // Read the plate, or bring it up now instead of waiting twenty seconds.
+      (window as unknown as { __gate?: () => unknown }).__gate = () => ({
+        slot: shared.gate.slot,
+        lift: +gateLift(performance.now() - shared.gate.startedAt).toFixed(2),
+        since: Math.round(performance.now() - shared.gate.startedAt),
+      });
+      (window as unknown as { __gateFire?: (slot?: number) => void }).__gateFire = (slot) => {
+        if (typeof slot === "number") shared.gate.slot = slot;
+        shared.gate.startedAt = performance.now();
+      };
       // Jump straight to the end panel instead of waiting out a whole wall.
       (window as unknown as { __brickEnd?: (won: boolean) => void }).__brickEnd = (won) =>
         setStatus(won ? 'won' : 'lost');
@@ -1566,6 +1650,17 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
       return aura.id;
     };
   }, [hit]);
+
+  // The plate keeps its own beat: a new place every twenty seconds, five seconds up.
+  useEffect(() => {
+    if (status !== "playing" || loading) return;
+    const timer = setInterval(() => {
+      shared.gate.slot = nextSlot(shared.gate.slot, Math.random);
+      shared.gate.startedAt = performance.now();
+      brickAudio.cushion(1);
+    }, GATE_CYCLE_MS);
+    return () => clearInterval(timer);
+  }, [status, loading]);
 
   // Advance the wall: a fresh row at the far end, everything else one row closer.
   const spawnRow = useCallback(() => {
@@ -1695,6 +1790,8 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
         <BedCamera mobile={coarse} />
         <Table brickCount={bricks.length} score={score} nextRowIn={nextRowIn} nextPlan={nextPlan} mobile={coarse} />
   
+        <IronGate />
+
         {bricks.map((b) => (
           <BrickMesh key={b.id} brick={b} />
         ))}
