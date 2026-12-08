@@ -41,14 +41,13 @@ const ROW_STEP = BRICK.d + 0.02;
 const SPAWN_X = -0.98;
 const MIDLINE_X = 0;
 const START_ROWS = 5;
-const ROW_SECONDS = 10;
-/** The wall tightens as it is cleared: the row interval by bricks destroyed. */
-const rowIntervalFor = (destroyed: number) => {
-  if (destroyed >= 60) return 4;
-  if (destroyed >= 40) return 6;
-  if (destroyed >= 20) return 8;
-  return ROW_SECONDS;
-};
+/** A new row every six seconds to begin with, and sooner as the wall is cleared. */
+const ROW_SECONDS = 6;
+const ROW_FLOOR = 2;
+const ROW_STEP_BRICKS = 10;
+const ROW_STEP_SECONDS = 2;
+const rowIntervalFor = (destroyed: number) =>
+  Math.max(ROW_FLOOR, ROW_SECONDS - ROW_STEP_SECONDS * Math.floor(destroyed / ROW_STEP_BRICKS));
 
 import { BLAST_CAP, blastFrom, type Brick, type BrickKind } from './blast';
 
@@ -211,6 +210,8 @@ const HANDLER_BOOST = 1.2;
 const CUSHION_BOOST = 1.06;
 
 const BALL_R = 0.042;
+/** Past this the ball has left the felt: the player missed it and the run is over. */
+const DRAIN_X = BED.w / 2;
 const FELT_TOP = BED.y + 0.02;
 const BALL_SPEED = 3.8;
 const MIN_SPEED = 3;
@@ -720,11 +721,14 @@ function Physics({
   bricks,
   onHit,
   onReady,
+  onDrained,
   frozen,
 }: {
   bricks: Brick[];
   onHit: (id: number) => void;
   onReady: () => void;
+  /** The ball has left the felt past the handler. */
+  onDrained: () => void;
   frozen: boolean;
 }) {
   const { camera, gl } = useThree();
@@ -753,6 +757,7 @@ function Physics({
   const acc = useRef(0);
   const events = useRef<RAPIER.EventQueue | null>(null);
   const hitRef = useRef(onHit);
+  const drainRef = useRef(onDrained);
   const frozenRef = useRef(frozen);
   const [ready, setReady] = useState(false);
   const skin = useMemo(() => makeBallTexture(), []);
@@ -763,6 +768,7 @@ function Physics({
 
   hitRef.current = onHit;
   frozenRef.current = frozen;
+  drainRef.current = onDrained;
 
   useEffect(() => {
     let cancelled = false;
@@ -797,7 +803,8 @@ function Physics({
       // along them, so they are the ones that get the angle rule.
       sideWalls.current.add(wall(BED.w / 2, 0.05, 0.02, 0, BED.y + 0.05, BED.d / 2 + 0.02));
       sideWalls.current.add(wall(BED.w / 2, 0.05, 0.02, 0, BED.y + 0.05, -(BED.d / 2 + 0.02)));
-      wall(0.02, 0.05, BED.d / 2, BED.w / 2 + 0.02, BED.y + 0.05, 0);
+      // The player's end has no cushion: a ball that gets past the handler rolls off the
+      // felt and drops into the apron, which is the way a run is lost.
       wall(0.02, 0.05, BED.d / 2, -(BED.w / 2 + 0.02), BED.y + 0.05, 0);
 
       const handlerBody = w.createRigidBody(
@@ -928,6 +935,11 @@ function Physics({
     const w = world.current;
     const b = body.current;
     if (!w || !b) return;
+
+    {
+      const at = b.translation();
+      if (at.x > DRAIN_X) drainRef.current();
+    }
 
     shared.handlerBody?.setNextKinematicTranslation({
       x: HANDLER_X,
@@ -1328,7 +1340,6 @@ function Table({ mobile = false, ...readout }: BrickBlitzReadout & { mobile?: bo
       {!mobile && [
         { pos: [0, y + RAIL_H / 2, (d + RAIL) / 2], size: [outerW, RAIL_H, RAIL] },
         { pos: [0, y + RAIL_H / 2, -(d + RAIL) / 2], size: [outerW, RAIL_H, RAIL] },
-        { pos: [(w + RAIL) / 2, y + RAIL_H / 2, 0], size: [RAIL, RAIL_H, d] },
         { pos: [-(w + RAIL) / 2, y + RAIL_H / 2, 0], size: [RAIL, RAIL_H, d] },
       ].map((r, i) => (
         <RoundedBox
@@ -1347,7 +1358,6 @@ function Table({ mobile = false, ...readout }: BrickBlitzReadout & { mobile?: bo
       {[
         { pos: [0, y + RAIL_H / 2 - 0.01, d / 2 + CUSHION / 2], size: [w + RAIL, 0.05, CUSHION] },
         { pos: [0, y + RAIL_H / 2 - 0.01, -(d / 2 + CUSHION / 2)], size: [w + RAIL, 0.05, CUSHION] },
-        { pos: [w / 2 + CUSHION / 2, y + RAIL_H / 2 - 0.01, 0], size: [CUSHION, 0.05, d] },
         { pos: [-(w / 2 + CUSHION / 2), y + RAIL_H / 2 - 0.01, 0], size: [CUSHION, 0.05, d] },
       ].map((r, i) => (
         <mesh key={`c${i}`} position={r.pos as [number, number, number]} castShadow receiveShadow>
@@ -1573,6 +1583,11 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
 
   const restart = useCallback(() => {
     nextId = 1;
+    const ball = shared.ballBody;
+    if (ball) {
+      ball.setTranslation({ x: 0.42, y: FELT_TOP + BALL_R, z: 0.3 }, true);
+      ball.setLinvel({ x: -BALL_SPEED, y: 0, z: -0.4 }, true);
+    }
     destroyed.current = 0;
     commit(makeWall());
     setScore(0);
@@ -1586,6 +1601,13 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
   }, [commit]);
 
   const tableReady = useCallback(() => setReady(true), []);
+
+  /** The handler did not catch it: the ball is gone and the run with it. */
+  const drained = useCallback(() => {
+    if (statusRef.current !== "playing") return;
+    brickAudio.lose();
+    setStatus("lost");
+  }, []);
 
   return (
     <div className="relative h-dvh w-full overflow-hidden bg-[#24180f]">
@@ -1660,6 +1682,7 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
           bricks={bricks}
           onHit={hit}
           onReady={tableReady}
+          onDrained={drained}
           frozen={loading || status !== "playing"}
         />
 
