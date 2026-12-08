@@ -24,7 +24,7 @@ describe("brick blitz rising plate", () => {
     expect(gateLift(GATE_RISE_MS + GATE_UP_MS + GATE_RISE_MS)).toBe(0);
   });
 
-  it("stays shut for the rest of the twenty seconds", () => {
+  it("stays shut for the rest of the cycle", () => {
     const downAt = GATE_RISE_MS * 2 + GATE_UP_MS;
     expect(gateLift(downAt + 1)).toBe(0);
     expect(gateLift(GATE_CYCLE_MS - 1)).toBe(0);

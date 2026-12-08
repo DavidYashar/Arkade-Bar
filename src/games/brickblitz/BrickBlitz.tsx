@@ -1651,7 +1651,7 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
     };
   }, [hit]);
 
-  // The plate keeps its own beat: a new place every twenty seconds, five seconds up.
+  // The plate keeps its own beat: a new place every ten seconds, five seconds up.
   useEffect(() => {
     if (status !== "playing" || loading) return;
     const timer = setInterval(() => {

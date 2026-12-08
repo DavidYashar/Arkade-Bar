@@ -1,6 +1,7 @@
 // The rising plate's timing, kept out of the table so it can be tested without a canvas.
+// Every ten seconds the hatch parts and the plate holds for five of those seconds.
 
-export const GATE_CYCLE_MS = 20000;
+export const GATE_CYCLE_MS = 10000;
 export const GATE_RISE_MS = 400;
 export const GATE_UP_MS = 5000;
 
