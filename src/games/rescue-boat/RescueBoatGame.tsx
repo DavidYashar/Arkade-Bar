@@ -7,6 +7,7 @@ import { NarrowsAudio } from './audio';
 import { BoatView } from './boatView';
 import { paintGlow } from './glow';
 import { NarrowsCabinetDisplay } from './NarrowsCabinet';
+import { RescueIntro } from './RescueIntro';
 import { BOARD, BOAT_SPRITE_SIZE, Narrows, hitsRideAgain, type Controls, type Phase } from './narrows';
 
 /**
@@ -42,6 +43,10 @@ export function RescueBoatGame({ onExit, onReady, loading = false }: {
   }
   const loadingRef = useRef(loading);
   loadingRef.current = loading;
+  /** The rules card shows on every visit; the ride waits for its X. */
+  const [introOpen, setIntroOpen] = useState(true);
+  const introRef = useRef(introOpen);
+  introRef.current = introOpen;
 
   /** Phones get the plain board, full page: no cabinet, no wood. */
   const [coarse] = useState(() => typeof window !== 'undefined'
@@ -130,14 +135,14 @@ export function RescueBoatGame({ onExit, onReady, loading = false }: {
       controls.current.throttle = keys.fast ? 1 : keys.slow ? -1 : 0;
       controls.current.fire = keys.fire ? 1 : 0;
 
-      if (!loadingRef.current) machine.update(dt, keys);
+      if (!loadingRef.current && !introRef.current) machine.update(dt, keys);
 
       if (machine.phase === 'over') {
         if (!silenced) {
           silenced = true;
           audio.silence();
         }
-      } else if (!loadingRef.current) {
+      } else if (!loadingRef.current && !introRef.current) {
         audio.sync(machine.entities, machine.x, machine.z, machine.speed);
         for (const shot of machine.shotEvents.splice(0)) {
           audio.shot(shot.who, shot.x - machine.x, shot.z - machine.z);
@@ -171,7 +176,7 @@ export function RescueBoatGame({ onExit, onReady, loading = false }: {
 
         // muzzle flash at the bow while the gun is cycling
         const muzzle = sprite?.muzzle ?? null;
-        if (muzzle && machine.phase !== 'over' && keys.fire
+        if (muzzle && machine.phase !== 'over' && !introRef.current && keys.fire
           && machine.fireCooldown > 0.085 && machine.ammo >= 1) {
           const flash = 0.55 + 0.45 * Math.sin(now / 22);
           paintGlow(ctx, left + muzzle.x * size, top + muzzle.y * size, 9, 'ember', flash);
@@ -235,7 +240,7 @@ export function RescueBoatGame({ onExit, onReady, loading = false }: {
               <span className="font-display text-[12px] uppercase tracking-[0.2em]">Fire</span>
             </button>
           </div>
-          <div className="absolute right-4 top-4 flex gap-2">
+      <div className="absolute right-4 top-4 flex gap-2">
             <MuteButton />
             <button
               type="button"
@@ -265,6 +270,7 @@ export function RescueBoatGame({ onExit, onReady, loading = false }: {
           </div>
         </>
       )}
+      {introOpen ? <RescueIntro onClose={() => setIntroOpen(false)} /> : null}
     </div>
   );
 }
