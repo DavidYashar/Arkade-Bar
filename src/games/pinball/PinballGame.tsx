@@ -10,17 +10,25 @@ import { ReadySignal } from "@/arcade/ReadySignal";
 import { MuteButton } from "@/arcade/MuteButton";
 
 import { makeWoodTextures } from './wood';
+import { deg, resetThrower, throwBall } from './shoot';
+import { racketState } from './racketState';
+import { boosterState } from './boosterState';
+import { gateState } from './gateState';
 import { audio } from './audio';
 import { drawPinballLcd, LCD_HEIGHT, LCD_WIDTH } from './lcd';
-import { BallReturn, DRAIN_EDGE, LIFT_OFFSET, RETURN_BACK, RETURN_CHANNEL_X } from './ballReturn';
+import { BallReturn, DRAIN_EDGE, LIFT_OFFSET, RETURN_BACK, RETURN_CHANNEL_X, RoyalReturn } from './ballReturn';
 import { addTableContainment, launchSpeed, ShooterGate, SHOOTER_DIVIDER_Z } from './shooterLane';
+import { FIELD, ORIGINAL_HALF_WIDTH, ORIGINAL_HALF_LENGTH, railX, railZ, TOP_ARCH_SEGMENTS, TOP_ARCH_THICKNESS, topArchPoint } from "./playfield";
+import { cabinetOpening, CabinetRim, PlayfieldExchange, RoyalCarnival, ROYAL_BLACK_METAL } from "./RoyalCarnival";
+import { ARCH_RADIUS, ARCH_SPAN, BLUE_PLATE_TARGET, bluePlatePrism, ROYAL_GATE, FLIPPER_HALF_SPACING, FLIPPER_X, PLAY_CENTER_Z, ROYAL_ARCHES, ROYAL_FRAME_WIDTH, ROYAL_LEFT, ROYAL_LOADED, ROYAL_MOUTH, ROYAL_RIGHT, ROYAL_TARGET_X, ROYAL_TARGETS, ROYAL_TUNNEL } from "./royalLayout";
 import jesterArtUrl from './jester-playfield.png';
 import resultPortraitUrl from './jester-game-over.webp';
+import { PinballIntro } from './PinballIntro';
 
 /**
  * Neon Pinball.
  *
- * Real scale: playfield 0.54 m by 1.08 m, bed 0.85 m off the floor. The table is
+ * Real scale: playfield 0.60 m by 1.20 m, bed 0.85 m off the floor. The table is
  * rendered flat, so the slope a real table has is applied as a constant downhill pull
  * toward the player instead of a tilted floor.
  *
@@ -28,9 +36,9 @@ import resultPortraitUrl from './jester-game-over.webp';
  * release to fire; the harder you pull, the faster the ball leaves.
  */
 
-const PLAY = { w: 0.54, l: 1.08, y: 0.85 };
-const HALF_W = PLAY.w / 2;
-const HALF_L = PLAY.l / 2;
+const PLAY = { w: FIELD.width, l: FIELD.length, y: 0.85 };
+const HALF_W = ORIGINAL_HALF_WIDTH;
+const HALF_L = ORIGINAL_HALF_LENGTH;
 
 const DIVIDER_Z = SHOOTER_DIVIDER_Z;
 
@@ -43,7 +51,7 @@ const CORRIDOR_Z = (-HALF_W + 0.012 + (DIVIDER_Z - 0.008)) / 2;
  * everything is mirrored about the lane's inner face instead. That is what keeps the
  * layout symmetric for the player.
  */
-const CENTER_Z = (HALF_W - 0.012 + DIVIDER_Z + 0.008) / 2;
+const CENTER_Z = PLAY_CENTER_Z;
 const M = (dz: number) => CENTER_Z + dz;
 const DIVIDER_FROM = HALF_L - 0.1;
 const DIVIDER_TO = -0.22;
@@ -56,6 +64,8 @@ const CIRCUIT: [number, number][] = [
   [TOP_RAMP.x, TOP_RAMP.z],
 ];
 
+/** The score the machine upgrades its sheet at. */
+const UPGRADE_AT = 2000;
 const BALLS_PER_RUN = 5;
 
 const RAIL = 0.05;
@@ -68,6 +78,12 @@ const AMBER = "#ffd166";
 
 const BALL_R = 0.0135;
 const BELL_R = 0.034;
+/**
+ * The bell's solid body. The scoring reach stays at BELL_R, but the collider is only as
+ * wide as the cap you can see: at 34 mm it was 68 mm across and swallowed the centre
+ * line, where balls came to rest wedged against it.
+ */
+const BELL_BODY_R = 0.019;
 
 /** A struck bell blinks its own colour three times, and is dark again inside half a second. */
 const BELL_BLINK_MS = 480;
@@ -110,12 +126,32 @@ const BUMPERS: { x: number; dz: number; color: string; value: number }[] = [
   // back up the table.
   { x: -0.02, dz: 0, color: "#ffd166", value: 10 },
 ];
+
+/** Darker paint for the royal set, so the six read against the black deck. */
+const DARK_BLUE = "#17306d";
+
+/**
+ * The royal deck's bells: a red point nearest the seam on the right-hand side only, with
+ * two blue marks on each side, one higher up the table and one lower.
+ */
+const ROYAL_BELL_LIFT = -0.12;
+const ROYAL_BELLS: { x: number; dz: number; color: string; value: number }[] = [
+  // Two blue marks on each side, one higher up the table and one lower. Both reds have
+  // been taken off the deck.
+  ...[1, -1].flatMap((side) => [
+    { x: ROYAL_BELL_LIFT - 0.115, dz: side * 0.175, color: DARK_BLUE, value: 20 },
+    { x: ROYAL_BELL_LIFT + 0.115, dz: side * 0.175, color: DARK_BLUE, value: 20 },
+  ]),
+];
+
+/** The bell set the current table is playing with. */
+const bellsFor = (royal: boolean) => (royal ? ROYAL_BELLS : BUMPERS);
 const PLUNGER_X = HALF_L - 0.115;
 const PLUNGER_Y = PLAY.y + BALL_R + .008;
 const LOADED_BALL = new THREE.Vector3(PLUNGER_X, PLUNGER_Y, CORRIDOR_Z);
 const LIFT_X = PLUNGER_X - LIFT_OFFSET;
 const BED_SECTIONS = [
-  { x0: -HALF_L, x1: DRAIN_EDGE, z0: -HALF_W, z1: HALF_W },
+  { x0: FIELD.head, x1: DRAIN_EDGE, z0: FIELD.right, z1: FIELD.left },
   { x0: DRAIN_EDGE, x1: HALF_L, z0: -HALF_W, z1: DIVIDER_Z },
 ];
 
@@ -128,10 +164,22 @@ const DOWNHILL = 1.5;
  * including the downhill pull, so the ball can be retuned without hunting constants.
  */
 const SPEED = 0.8;
-const MAX_SPEED = 4.6 * SPEED;
+/** The royal lane's spring is wound stiffer, so the same charge carries further. */
+const ROYAL_SPRING = 1.65;
+/** How far up-lane of the spring the return hole sits, matching the artwork. */
+const ROYAL_HOLE_BACK = .078;
+// Raised so the stiffer royal spring is not clipped by the safety cap.
+const MAX_SPEED = 6.8 * SPEED;
 
-const FLIPPER = { len: 0.1, thick: 0.014, width: 0.028 };
+const FLIPPER_MODEL_LENGTH = 0.1;
+const FLIPPER = { len: 0.104, thick: 0.014, width: 0.026 };
 const FLIP_SPEED = 26;
+/**
+ * How long a press keeps the flipper raised. It always falls back on its own, so the
+ * key cannot be held: the swing is the whole move. 30 ms of travel each way, so 200 ms
+ * completes the arc and holds the top for a good fraction of a second.
+ */
+const FLIP_PULSE_MS = 200;
 
 const PART_WALL = new THREE.MeshStandardMaterial({
   color: "#07080b",
@@ -186,29 +234,68 @@ function GltfPart({
   position,
   rotation,
   scale,
-  hidePrefix,
+  hiddenPrefixes,
+  extendRails = false,
+  twist,
 }: {
   url: string;
   mapping: Record<string, THREE.Material>;
   position?: [number, number, number];
   rotation?: [number, number, number];
-  scale?: number;
-  hidePrefix?: string;
+  scale?: number | [number, number, number];
+  hiddenPrefixes?: readonly string[];
+  extendRails?: boolean;
+  /** Per-part turn about its own Y axis, in radians, keyed by mesh name. */
+  twist?: Record<string, number>;
 }) {
   const { scene } = useGLTF(url);
   const object = useMemo(() => {
     const root = scene.clone(true);
+    root.updateMatrixWorld(true);
     root.traverse((child) => {
       const mesh = child as THREE.Mesh;
       if (!mesh.isMesh) return;
-      if (hidePrefix && mesh.name.startsWith(hidePrefix)) mesh.visible = false;
+      if (hiddenPrefixes?.some((prefix) => mesh.name.startsWith(prefix))) mesh.visible = false;
+      if (extendRails) {
+        const geometry = mesh.geometry.clone();
+        const positions = geometry.getAttribute("position");
+        const point = new THREE.Vector3();
+        const inverse = mesh.matrixWorld.clone().invert();
+        const isOuterSide = mesh.name.startsWith("OuterLeft") || mesh.name.startsWith("OuterLane");
+        for (let i = 0; i < positions.count; i++) {
+          point.fromBufferAttribute(positions, i).applyMatrix4(mesh.matrixWorld);
+          // The straight rails originally stopped at the start of the head curve.
+          const x = isOuterSide
+            ? FIELD.foot + (point.x - FIELD.foot) * FIELD.length / (FIELD.foot + .31)
+            : railX(point.x);
+          point.set(x, point.y, railZ(point.z)).applyMatrix4(inverse);
+          positions.setXYZ(i, point.x, point.y, point.z);
+        }
+        geometry.computeVertexNormals();
+        geometry.computeBoundingSphere();
+        mesh.geometry = geometry;
+      }
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       const key = Object.keys(mapping).find((name) => mesh.name.includes(name));
       if (key) mesh.material = mapping[key]!;
+      const turn = twist?.[mesh.name];
+      if (turn !== undefined) {
+        mesh.rotation.y += turn;
+        mesh.updateMatrix();
+      }
     });
     return root;
-  }, [scene, mapping, hidePrefix]);
+  }, [scene, mapping, hiddenPrefixes, extendRails, twist]);
+
+  useEffect(() => {
+    if (!extendRails) return;
+    return () => {
+      object.traverse((child) => {
+        if (child instanceof THREE.Mesh) child.geometry.dispose();
+      });
+    };
+  }, [object, extendRails]);
 
   return (
     <primitive
@@ -232,6 +319,14 @@ const shared = {
   plungerHeld: false,
   liftY: PLAY.y + .008,
   score: 0,
+  topCaptureAt: null as number | null,
+  topEjectAt: null as number | null,
+  /** Which half caught the ball, and which half fires it on: 0 is the left, 1 the right. */
+  topCaptureHalf: 0,
+  topEjectHalf: 0,
+  /** Which racket swallowed the ball, and when, for the hatch animation. */
+  racketFrom: null as number | null,
+  racketSince: 0,
   slingKicks: 0,
   bumperKicks: 0,
   /** Plate side -> time it was last struck, for the flash. */
@@ -262,12 +357,12 @@ function PlayfieldArt() {
   const { width, height } = texture.image as HTMLImageElement;
   const geometry = useMemo(() => {
     const outline = new THREE.Shape([
-      new THREE.Vector2(-HALF_L, -HALF_W),
-      new THREE.Vector2(DRAIN_EDGE, -HALF_W),
+      new THREE.Vector2(FIELD.head, -FIELD.left),
+      new THREE.Vector2(DRAIN_EDGE, -FIELD.left),
       new THREE.Vector2(DRAIN_EDGE, -DIVIDER_Z),
       new THREE.Vector2(HALF_L, -DIVIDER_Z),
-      new THREE.Vector2(HALF_L, HALF_W),
-      new THREE.Vector2(-HALF_L, HALF_W),
+      new THREE.Vector2(HALF_L, -FIELD.right),
+      new THREE.Vector2(FIELD.head, -FIELD.right),
     ]);
     const lift = new THREE.Path();
     lift.absarc(LIFT_X, -CORRIDOR_Z, .0175, 0, Math.PI * 2, true);
@@ -277,9 +372,9 @@ function PlayfieldArt() {
     const positions = art.getAttribute("position");
     const uv = art.getAttribute("uv");
     // Keep the boots uphill of the flippers and extend the print to the edges.
-    const artLength = .86;
+    const artLength = .95;
     const artWidth = artLength * width / height;
-    const bottom = .333;
+    const bottom = .345;
     for (let i = 0; i < positions.count; i++) {
       uv.setXY(i, .5 + (positions.getY(i) + CENTER_Z) / artWidth,
         (bottom - positions.getX(i)) / artLength);
@@ -294,31 +389,39 @@ function PlayfieldArt() {
   );
 }
 
-function Slate() {
+function Slate({ royal }: { royal: boolean }) {
   const floorShape = useMemo(() => {
     const shape = new THREE.Shape();
-    shape.moveTo(-HALF_L, -HALF_W);
-    shape.lineTo(DRAIN_EDGE, -HALF_W);
-    shape.lineTo(DRAIN_EDGE, HALF_W);
-    shape.lineTo(-HALF_L, HALF_W);
+    shape.moveTo(FIELD.head, -FIELD.left);
+    shape.lineTo(DRAIN_EDGE, -FIELD.left);
+    shape.lineTo(DRAIN_EDGE, -FIELD.right);
+    shape.lineTo(FIELD.head, -FIELD.right);
     shape.closePath();
     const opening = new THREE.Path();
     opening.absarc(LIFT_X, -CORRIDOR_Z, .0175, 0, Math.PI * 2, true);
-    shape.holes.push(opening);
+    // The elevator hole belongs to the right-hand lane, which the royal deck does not have.
+    if (!royal) shape.holes.push(opening);
     return shape;
-  }, []);
+  }, [royal]);
   return (
     <group>
       <mesh position={[0, PLAY.y - .008, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
         <extrudeGeometry args={[floorShape, { depth: .016, bevelEnabled: false, curveSegments: 20 }]} />
-        <meshStandardMaterial color={SLATE} roughness={.42} metalness={.25} />
+        <meshStandardMaterial {...(royal ? ROYAL_BLACK_METAL : { color: SLATE, roughness: .42, metalness: .25 })} />
       </mesh>
-      <mesh position={[(DRAIN_EDGE + HALF_L) / 2, PLAY.y, (DIVIDER_Z - HALF_W) / 2]} receiveShadow>
-        <boxGeometry args={[HALF_L - DRAIN_EDGE, .016, DIVIDER_Z + HALF_W]} />
-        <meshStandardMaterial color={SLATE} roughness={.42} metalness={.25} />
-      </mesh>
+      {/* The drain shelf past the flippers, running the full width end to end: the
+          upgraded deck drains either side into the same groove. */}
+      {(royal
+        ? [{ z: (FIELD.left + FIELD.right) / 2, width: FIELD.left - FIELD.right }]
+        : [{ z: (DIVIDER_Z - HALF_W) / 2, width: DIVIDER_Z + HALF_W }]
+      ).map(({ z, width }, i) => (
+        <mesh key={i} position={[(DRAIN_EDGE + HALF_L) / 2, PLAY.y, z]} receiveShadow>
+          <boxGeometry args={[HALF_L - DRAIN_EDGE, .016, width]} />
+          <meshStandardMaterial {...(royal ? ROYAL_BLACK_METAL : { color: SLATE, roughness: .42, metalness: .25 })} />
+        </mesh>
+      ))}
 
-      <PlayfieldArt />
+      {!royal && <PlayfieldArt />}
     </group>
   );
 }
@@ -451,9 +554,122 @@ function Bumper({
   );
 }
 
-const BUMPER_TOP_POS: [number, number] = [-0.4, M(0)];
+const BUMPER_TOP_POS: [number, number] = [-0.49, M(0)];
+
+/**
+ * The two rackets, mirrored either side of the hinge. A ball that reaches one sinks into
+ * it, drops out of sight, and comes back up out of the other half a second later.
+ */
+const RACKETS = [
+  { x: -0.16, z: M(0.345) },
+  { x: -0.16, z: M(-0.405) },
+];
+const RACKET_REACH = 0.03;
+const RACKET_SINK_SECONDS = 0.5;
+const RACKET_HATCH_SECONDS = 0.5;
+const RACKET_SINK_DEPTH = 0.016;
+/** How long a drained ball sits in the groove before it comes back up the hole. */
+const RETURN_DELAY_MS = 500;
+const TOP_HOLD_SECONDS = .22;
+/** How long the ball takes to cross from one half of the bumper to the other. */
+const TOP_PASS_SECONDS = .26;
+/** Where each half's pocket sits, either side of the cut. */
+const TOP_HALF_GAP = .06;
+/** The receiving half always fires the ball straight down at the flippers. */
+const TOP_FIRE_SPEED = 3.4 * SPEED;
+/** How far off the centre line the bumper aims: onto a flipper, never into the gap. */
+const TOP_SHOT_OFFSET = .075;
+/** Long enough for the shot to leave the bumper's own body. */
+const TOP_COOLDOWN_MS = 420;
+/** How far each shooter's aim wanders, so no two bodies can orbit for ever. */
+const SLING_SPREAD = deg(20);
+const BELL_SPREAD = deg(22);
+const PLATE_SPREAD = deg(7);
+const TARGET_SPREAD = deg(10);
+const ARROW_SPREAD = deg(12);
+/** A target swallows the ball, then rolls it back down the table, unhurried. */
+const TARGET_HOLD_SECONDS = .18;
+const TARGET_SHOT_SPEED = 1.15 * SPEED;
+/** The arch boosters: reach, how hard they throw, and how often. */
+const ARCH_RIDE_SECONDS = 0.3;
+/** Half the collider thickness of the arch wall, so the ball rides its inner face. */
+const ARCH_WALL_HALF = 0.018;
+/** The blue cover catches a ball and fires it at the right head target. */
+const PLATE_SHOT_SPEED = 2.9 * SPEED;
+const PLATE_COOLDOWN_MS = 600;
+const ARCH_EXIT_SPEED = 3 * SPEED;
+const ARCH_COOLDOWN_MS = 450;
 
 /** The wide red bumper from its artwork, sitting below the head curve. */
+/**
+ * The top bumper sawn down its middle, each half standing off the hinge line. The cut is
+ * a real one: every material of a half carries the clip plane, so the model is divided
+ * rather than overlapped.
+ */
+function TopBumperHalves({ half }: { half?: 1 | -1 }) {
+  const [x, z] = BUMPER_TOP_POS;
+  const GAP = .06;
+  const halves = useMemo(() => {
+    const build = (normal: number, at: number) => {
+      const plane = new THREE.Plane(new THREE.Vector3(0, 0, normal), -normal * at);
+      const clip = <T extends THREE.Material>(material: T): T => {
+        const copy = material.clone();
+        copy.clippingPlanes = [plane];
+        copy.clipShadows = true;
+        return copy;
+      };
+      return {
+        z: at,
+        map: {
+          Casing: clip(PART_CREAM),
+          Frame: clip(PART_DARK),
+          Face: clip(new THREE.MeshStandardMaterial({
+            color: "#7d0b10",
+            roughness: 0.1,
+            metalness: 0.35,
+          })),
+          Screw: clip(PART_STEEL),
+        } as Record<string, THREE.Material>,
+      };
+    };
+    return [build(1, z + GAP), build(-1, z - GAP)];
+  }, [z]);
+
+  const alarm = useRef<THREE.PointLight>(null);
+  useFrame(() => {
+    const now = performance.now();
+    const ejecting = shared.topEjectAt !== null && now - shared.topEjectAt < 220;
+    const flashing = shared.topCaptureAt !== null && Math.floor((now - shared.topCaptureAt) / 85) % 2 === 0;
+    halves.forEach(({ map }, index) => {
+      // The half that caught the ball flashes red; the half that fires it flashes green.
+      const catching = flashing && shared.topCaptureHalf === index;
+      const firing = ejecting && shared.topEjectHalf === index;
+      const face = map.Face as THREE.MeshStandardMaterial;
+      face.emissive.set(firing ? "#2bff60" : "#ff1010");
+      face.emissiveIntensity = firing ? 1.7 : catching ? 1.35 : 0;
+    });
+    if (alarm.current) {
+      alarm.current.color.set(ejecting ? "#2bff60" : "#ff1010");
+      alarm.current.intensity = ejecting ? 1.2 : flashing ? .95 : 0;
+    }
+  });
+
+  return (
+    <>
+      <pointLight ref={alarm} position={[x, PLAY.y + .075, z]} intensity={0} distance={.24} />
+      {halves.filter(({ z: hz }) => half === undefined || (hz >= BUMPER_TOP_POS[1] ? 1 : -1) === half).map(({ z: hz, map }) => (
+        <GltfPart
+          key={hz}
+          url="/models/pinball/curved_bumper.glb"
+          mapping={map}
+          position={[x, PLAY.y + 0.006, hz]}
+          rotation={[0, Math.PI / 2, 0]}
+        />
+      ))}
+    </>
+  );
+}
+
 function TopBumper() {
   const map = useMemo(
     () => ({
@@ -468,14 +684,30 @@ function TopBumper() {
     }),
     [],
   );
+  const alarm = useRef<THREE.PointLight>(null);
+  useFrame(() => {
+    const now = performance.now();
+    const ejecting = shared.topEjectAt !== null && now - shared.topEjectAt < 220;
+    const flashing = shared.topCaptureAt !== null && Math.floor((now - shared.topCaptureAt) / 85) % 2 === 0;
+    const intensity = ejecting ? 1.7 : flashing ? 1.35 : 0;
+    map.Face.emissive.set(ejecting ? "#2bff60" : "#ff1010");
+    map.Face.emissiveIntensity = intensity;
+    if (alarm.current) {
+      alarm.current.color.copy(map.Face.emissive);
+      alarm.current.intensity = intensity * .7;
+    }
+  });
   const [x, z] = BUMPER_TOP_POS;
   return (
-    <GltfPart
+    <>
+      <pointLight ref={alarm} position={[x, PLAY.y + .075, z]} intensity={0} distance={.24} />
+      <GltfPart
       url="/models/pinball/curved_bumper.glb"
       mapping={map}
       position={[x, PLAY.y + 0.006, z]}
       rotation={[0, Math.PI / 2, 0]}
-    />
+      />
+    </>
   );
 }
 
@@ -534,8 +766,13 @@ function paintBolt(canvas: HTMLCanvasElement) {
 }
 
 /** The amber plate traced from the artwork, one per arm corner. */
-function Slingshot({ side }: { side: 1 | -1 }) {
-  const { x, z, theta } = slingPlacement(side);
+function Slingshot({ side, royal = false }: { side: 1 | -1; royal?: boolean }) {
+  const placement = slingPlacement(side);
+  const { x, z } = placement;
+  // On the upgraded deck both plates are turned half a turn on their own axis, each with
+  // 30 degrees the mirrored way; the right one carries another 10 degrees the other way.
+  const theta = placement.theta
+    + (royal ? Math.PI + (side > 0 ? Math.PI / 6 : -Math.PI / 6 - Math.PI / 18) : 0);
   const group = useRef<THREE.Group>(null);
   const bolt = useRef<THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>>(null);
   const camera = useThree((state) => state.camera);
@@ -593,7 +830,7 @@ function Slingshot({ side }: { side: 1 | -1 }) {
       <GltfPart
         url="/models/pinball/slingshot.glb"
         mapping={mapping}
-        position={[0, 0, 0]}
+        position={[royal ? SLING_DROP + (side < 0 ? SLING_RIGHT_DROP : 0) : 0, 0, royal ? SLING_SIDEWAYS + (side < 0 ? SLING_RIGHT_EXTRA : 0) : 0]}
         rotation={[0, theta, 0]}
       />
       <mesh ref={bolt} position={[0, 0.062, 0]} visible={false}>
@@ -623,6 +860,8 @@ const LANE_MAP = {
 };
 
 const ARM_ROTATION = Math.PI;
+const LEFT_ARM_RUN_OFFSET = .12;
+const LEFT_ARM_STRETCH = 1 + (FIELD.left - HALF_W) / LEFT_ARM_RUN_OFFSET;
 
 const WALL_MAP = {
   Body: PART_WALL,
@@ -630,15 +869,73 @@ const WALL_MAP = {
   Cap: PART_WALL_EDGE,
 };
 
-/** Divider, head curve and lane exit, modelled in Blender in world coordinates. */
-function TableWalls() {
+const HIDDEN_TABLE_WALLS = ["OuterNear", "Head", "LaneEnd"] as const;
+
+function TopRailArch() {
+  const { arch, cover } = useMemo(() => {
+    const arch = new THREE.Shape();
+    const cover = new THREE.Shape();
+    const sides = TOP_ARCH_SEGMENTS;
+    const edgePoint = (i: number): [number, number] => {
+      const [x, z] = topArchPoint(i);
+      return [x, -z];
+    };
+    arch.moveTo(...edgePoint(0));
+    cover.moveTo(FIELD.head, -FIELD.left);
+    for (let i = 0; i <= sides; i++) {
+      const [x, z] = edgePoint(i);
+      if (i > 0) arch.lineTo(x, z);
+      cover.lineTo(x + .003, z);
+    }
+    for (let i = sides; i >= 0; i--) {
+      const [x, z] = edgePoint(i);
+      arch.lineTo(x + TOP_ARCH_THICKNESS, z);
+    }
+    arch.closePath();
+    cover.lineTo(FIELD.head, -FIELD.right);
+    cover.closePath();
+    return { arch, cover };
+  }, []);
+  return (
+    <group position={[0, PLAY.y, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+      <mesh castShadow receiveShadow>
+        <extrudeGeometry args={[arch, { depth: .042, bevelEnabled: false }]} />
+        <primitive object={PART_WALL_EDGE} attach="material" />
+      </mesh>
+      <mesh position={[0, 0, .035]} castShadow receiveShadow>
+        <extrudeGeometry args={[cover, { depth: .003, bevelEnabled: false }]} />
+        <meshStandardMaterial color="#22242b" metalness={.56} roughness={.43} />
+      </mesh>
+    </group>
+  );
+}
+
+/** Visible table rails, modelled in Blender in world coordinates. */
+const ROYAL_HIDDEN_WALLS = [...HIDDEN_TABLE_WALLS, "OuterLeft", "OuterLane", "Divider", "Joints"];
+
+function TableWalls({ royal }: { royal: boolean }) {
   return (
     <GltfPart
       url="/models/pinball/table_walls.glb"
       mapping={WALL_MAP}
-      hidePrefix="OuterNear"
+      extendRails
+      hiddenPrefixes={royal ? ROYAL_HIDDEN_WALLS : HIDDEN_TABLE_WALLS}
       position={[0, PLAY.y, 0]}
     />
+  );
+}
+
+/** The upgraded deck's lift: the pad that rises through the hole by the spring. */
+function RoyalLift() {
+  const lift = useRef<THREE.Mesh>(null);
+  useFrame(() => {
+    if (lift.current) lift.current.position.y = shared.liftY - .004;
+  });
+  return (
+    <mesh ref={lift} position={[ROYAL_LOADED.x - ROYAL_HOLE_BACK, PLAY.y + .004, ROYAL_LOADED.z]} receiveShadow>
+      <cylinderGeometry args={[.016, .016, .008, 24]} />
+      <meshStandardMaterial color="#60666a" roughness={.42} metalness={.65} />
+    </mesh>
   );
 }
 
@@ -655,7 +952,7 @@ function ReturnTrough() {
       [RETURN_BACK, PLAY.y - .006],
     ];
     const positions = crossSection.flatMap(([x, y]) => [
-      x!, y!, HALF_W, x!, y! - .018, DIVIDER_Z,
+      x!, y!, FIELD.left, x!, y! - .018, DIVIDER_Z,
     ]);
     const trough = new THREE.BufferGeometry();
     trough.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
@@ -689,6 +986,7 @@ function LaneWall({ side }: { side: 1 | -1 }) {
       mapping={LANE_MAP}
       position={[0.34, PLAY.y + 0.004, M(side * 0.112)]}
       rotation={[0, ARM_ROTATION, 0]}
+      scale={side > 0 ? [1, 1, LEFT_ARM_STRETCH] : undefined}
     />
   );
 }
@@ -709,10 +1007,17 @@ const SLING_MAP = {
 const SLING_CORNER = { x: -0.0367, z: 0.0099 };   // centroid -> obtuse corner
 // One bisector per side: the two plates are turned independently.
 const SLING_BISECTOR_LEFT = { x: 0.017, z: -0.399 };    // left plate
-const SLING_BISECTOR_RIGHT = { x: 0.527, z: 0.399 };    // right plate, mirrored — adjust here
+const SLING_BISECTOR_RIGHT = { x: 0.527, z: 0.399 };    // right plate, mirrored - adjust here
 
 /** The plates read a little larger than the trace. */
 const SLING_SCALE = 1.12;
+/** On the upgraded deck the plates sit a little further down-table. */
+const SLING_DROP = .030;
+/** And a little toward the middle of the screen, which is the -z side. */
+const SLING_SIDEWAYS = -.012;
+/** The right plate sits a little further right again, and slightly lower. */
+const SLING_RIGHT_EXTRA = -.024;
+const SLING_RIGHT_DROP = .010;
 /**
  * The plate beside the left rail clears it by 2.4 mm at its traced size, so growing
  * it in place would press it into the rail. Both plates move this far toward the
@@ -726,7 +1031,7 @@ const SLING_REACH = 0.062 * SLING_SCALE;
 const SLING_AIM = { x: -0.32, z: CENTER_Z };
 
 /** Elbow of each arm, where its two runs meet. */
-const ELBOW = { x: 0.232, z: 0.2595 };
+const ELBOW = { x: 0.232, z: M(.112) + LEFT_ARM_RUN_OFFSET * LEFT_ARM_STRETCH };
 const ELBOW_RIGHT = { x: 0.232, z: -0.2045 };
 
 /** Each arm's upper run leaves the elbow straight up-table. */
@@ -770,7 +1075,11 @@ function FlipperMesh({ side }: { side: 1 | -1 }) {
 
   return (
     <>
-      <GltfPart url="/models/pinball/flipper.glb" mapping={mapping} />
+      <GltfPart
+        url="/models/pinball/flipper.glb"
+        mapping={mapping}
+        scale={[FLIPPER.len / FLIPPER_MODEL_LENGTH, 1, 1]}
+      />
       <mesh position={[FLIPPER.len - 0.03, 0, 0.011]}>
         <boxGeometry args={[0.008, 0.004, 0.001]} />
         <meshBasicMaterial color={side > 0 ? NEON : NEON_VIOLET} toneMapped={false} />
@@ -795,12 +1104,12 @@ function chevronGeometry() {
 }
 
 /**
- * The two chevron inlays above the top bumper. Each faces outward and kicks the ball
- * that way, so the visuals and the physics read one list.
+ * The two chevron inlays above the top bumper point downhill and outward.
+ * The visuals and the ball kick use the same rotation.
  */
 const TOP_ARROWS = [
-  { x: -0.455, z: M(0.128), side: 1 as const, colour: "#e8403f", shade: "#9d211f", rot: -Math.PI / 2 },
-  { x: -0.455, z: M(-0.128), side: -1 as const, colour: "#22a7e0", shade: "#12659a", rot: Math.PI / 2 },
+  { x: -0.545, z: M(0.128), side: 1 as const, colour: "#e8403f", shade: "#9d211f", rot: -Math.PI / 6 },
+  { x: -0.545, z: M(-0.128), side: -1 as const, colour: "#22a7e0", shade: "#12659a", rot: Math.PI / 6 },
 ];
 
 /** Two chevron inlays above the top bumper, in the colours of the reference sheet. */
@@ -887,6 +1196,16 @@ const ARROW_ROWS = [
 const ARROW_STEP_MS = 200;
 const ARROW_LIT_MS = 260;
 
+/** The upgraded deck's left row sits this much to the right of its plate's path. */
+const ROYAL_ARROW_SHIFT = -0.02;
+/** The right row's head swings 30 degrees the other way, which reads as right on screen. */
+const ROYAL_ARROW_TURN = Math.PI / 6;
+/** The right row sits a little further down-table, and a little further right. */
+const ROYAL_ARROW_DROP = 0.015;
+const ROYAL_ARROW_RIGHT_SHIFT = -0.015;
+
+
+
 /** A ball over an arrow is fired at the wall that arrow points at. */
 const ARROW_REACH = 0.055;
 const ARROW_COOLDOWN_MS = 420;
@@ -913,47 +1232,64 @@ type SideArrowSpot = {
 };
 
 /** Every arrow a side, measured off its plate. The artwork and the physics share this. */
-function sideArrowSpots(): SideArrowSpot[] {
+function sideArrowSpots(royal = false): SideArrowSpot[] {
   const gap = 0.06;   // the tail sits clear of the plate's edge
 
   return ARROW_ROWS.flatMap((row) =>
     ARROW_SIZES.map((factor, i) => {
       const from = slingPlacement(row.side);
-      const dx = row.to.x - from.x;
-      const dz = row.to.z - from.z;
+      // On the upgraded deck the left row runs the same path its plate points down:
+      // from the plate at the middle of the field, instead of out at the wall.
+      const to = royal && row.side > 0
+        ? { x: FIELD.centerX, z: FIELD.centerZ }
+        : row.to;
+      const dx = to.x - from.x;
+      const dz = to.z - from.z;
       const length = Math.hypot(dx, dz);
       const ux = dx / length;
       const uz = dz / length;
 
+      const sideways = royal ? (row.side > 0 ? ROYAL_ARROW_SHIFT : ROYAL_ARROW_RIGHT_SHIFT) : 0;
       const scale = ARROW_SCALE * factor;
       const first = gap + 0.03 * ARROW_SCALE;
       const last = length - 0.424 * ARROW_SCALE - 0.008;
       const along = first + ((last - first) / 8) * i;
+      // Place the chevron down the line it points along, so a turned row still reads as
+      // two marks in one line instead of a pair sitting on top of each other.
+      const rot = -Math.atan2(uz, ux) - (royal && row.side < 0 ? ROYAL_ARROW_TURN : 0);
+      const px = Math.cos(rot);
+      const pz = -Math.sin(rot);
 
       return {
         index: row.side > 0 ? i : ARROW_SIZES.length + i,
-        x: from.x + ux * along,
-        z: from.z + uz * along,
+        x: from.x + px * along + (royal && row.side < 0 ? ROYAL_ARROW_DROP : 0),
+        z: from.z + pz * along + sideways,
         y: PLAY.y + 0.0088 + row.lift,
-        rot: -Math.atan2(uz, ux),
+        rot,
         scale,
         colour: row.colour,
         shade: row.shade,
-        toX: row.to.x,
-        toZ: row.to.z,
+        toX: to.x,
+        toZ: to.z,
       };
     }),
   );
 }
 
 const SIDE_ARROWS = sideArrowSpots();
+const ROYAL_ARROW_SPOTS = sideArrowSpots(true);
 
-function SideArrows() {
+function SideArrows({ royal = false, half }: { royal?: boolean; half?: 1 | -1 }) {
   const outer = useMemo(() => polyGeometry(ARROW_OUTER), []);
   const face = useMemo(() => polyGeometry(ARROW_FACE), []);
   const faces = useRef<(THREE.MeshBasicMaterial | null)[]>([]);
   const rims = useRef<(THREE.MeshBasicMaterial | null)[]>([]);
-  const arrows = useMemo(() => sideArrowSpots(), []);
+  // A leaf only draws the arrows printed on it, and only blinks those.
+  const arrows = useMemo(() => {
+    const all = sideArrowSpots(royal);
+    if (half === undefined) return all;
+    return all.filter((s) => (s.z >= M(0) ? 1 : -1) === half);
+  }, [royal, half]);
 
   useFrame(() => {
     const now = performance.now();
@@ -1002,9 +1338,8 @@ function SideArrows() {
 }
 
 /** Three chevrons on the shooter lane floor, blinking red and blue up the chute. */
-function LaneArrows() {
+function LaneArrows({ royal = false }: { royal?: boolean }) {
   const mats = useRef<(THREE.MeshBasicMaterial | null)[]>([]);
-
   const geometry = useMemo(() => {
     const shape = new THREE.Shape();
     shape.moveTo(0.024, 0);
@@ -1026,14 +1361,19 @@ function LaneArrows() {
     });
   });
 
+  // On the royal deck the launch lane runs down the left edge, so the arrows do too:
+  // lifted clear of the return hole and gathered to two thirds of their old spacing.
+  const spots = royal
+    ? [0, 1, 2].map((i) => ({ x: ROYAL_LOADED.x - (.16 + i * .0933), z: ROYAL_LOADED.z }))
+    : LANE_ARROWS.map((x) => ({ x, z: CORRIDOR_Z }));
   return (
     <group>
-      {LANE_ARROWS.map((x, i) => (
+      {spots.map(({ x, z }, i) => (
         <mesh
           key={x}
           geometry={geometry}
           // The slate top is at PLAY.y + 0.008; anything lower is buried inside it.
-          position={[x, PLAY.y + 0.0088, CORRIDOR_Z]}
+          position={[x, PLAY.y + 0.0088, z]}
           rotation={[-Math.PI / 2, 0, Math.PI]}
         >
           <meshBasicMaterial
@@ -1052,60 +1392,23 @@ function LaneArrows() {
   );
 }
 
-/** The instruction card printed on the apron at the player's end. */
-function ApronCard() {
-  const texture = useMemo(() => {
-    const w = 1024;
-    const h = 236;
-    const canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext("2d")!;
-
-    ctx.fillStyle = "#221812";
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = "#6f5a33";
-    ctx.lineWidth = 4;
-    ctx.strokeRect(7, 7, w - 14, h - 14);
-
-    ctx.textAlign = "center";
-    ctx.fillStyle = "#d8c8a2";
-    ctx.font = "600 46px ui-sans-serif, system-ui, sans-serif";
-    ctx.fillText("LEFT AND RIGHT HANDLER", w / 2, 84);
-    ctx.fillStyle = "#efe4c9";
-    ctx.font = "600 44px ui-sans-serif, system-ui, sans-serif";
-    ctx.fillText("ARROW LEFT AND RIGHT", w / 2, 142);
-    ctx.fillStyle = "#c9973f";
-    ctx.font = "600 46px ui-sans-serif, system-ui, sans-serif";
-    ctx.fillText("SHOOT: SPACE", w / 2, 204);
-
-    const map = new THREE.CanvasTexture(canvas);
-    map.colorSpace = THREE.SRGBColorSpace;
-    map.anisotropy = 8;
-    return map;
-  }, []);
-
-  const outerL = PLAY.l + RAIL * 2;
-  return (
-    <mesh position={[outerL / 2 + .055, PLAY.y - .0124, 0]} rotation={[-Math.PI / 2, 0, Math.PI / 2]}>
-      <planeGeometry args={[0.56, 0.072]} />
-      <meshStandardMaterial map={texture} roughness={0.7} metalness={0.05} />
-    </mesh>
-  );
-}
-
 /** The plunger: a spring and shooter rod at the bottom of the lane. */
-function PlungerSpring() {
+function PlungerSpring({ royal = false }: { royal?: boolean }) {
   const spring = useRef<THREE.Group>(null);
 
   useFrame(() => {
     if (!spring.current) return;
-    spring.current.position.x = 0.472 + shared.charge * 0.02;
+    spring.current.position.x = (royal ? ROYAL_LOADED.x - .012 : 0.472) + shared.charge * 0.02;
     spring.current.scale.x = 1 - shared.charge * 0.32;
   });
 
   return (
-    <group ref={spring} position={[0.472, PLAY.y + 0.014, CORRIDOR_Z]}>
+    <group
+      ref={spring}
+      position={royal
+        ? [ROYAL_LOADED.x - .012, PLAY.y + 0.022, ROYAL_LOADED.z]
+        : [0.472, PLAY.y + 0.014, CORRIDOR_Z]}
+    >
       {[0, 1, 2, 3, 4, 5, 6].map((i) => (
         <mesh key={i} position={[-0.03 + i * 0.009, 0, 0]} rotation={[0, Math.PI / 2, 0]}>
           <torusGeometry args={[0.012, 0.0022, 8, 18]} />
@@ -1208,6 +1511,9 @@ function Pinball({
   locked,
   onBallLost,
   onPhysicsReady,
+  royal,
+  startScore,
+  onRoyalTarget,
 }: {
   onScore: (v: number) => void;
   onCharge: (v: number) => void;
@@ -1215,6 +1521,9 @@ function Pinball({
   locked: boolean;
   onBallLost: () => void;
   onPhysicsReady: () => void;
+  royal: boolean;
+  startScore: number;
+  onRoyalTarget: (index: number) => void;
 }) {
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -1273,9 +1582,39 @@ function Pinball({
   const lastVel = useRef({ x: 0, z: 0 });
   const [ready, setReady] = useState(false);
   const cleanups = useRef<(() => void)[]>([]);
-  const mode = useRef<"idle" | "play" | "return" | "over">("idle");
+  const mode = useRef<"idle" | "play" | "capture" | "return" | "racket" | "over">("idle");
+  const targetShot = useRef<{ startedAt: number; x: number; z: number } | null>(null);
+  const drainAt = useRef(0);
+  const archCooldown = useRef<Record<number, number>>({});
+  const archRide = useRef<{ index: number; from: number; to: number; startedAt: number } | null>(null);
+  const gateCollider = useRef<RAPIER.Collider | null>(null);
+  const plateCollider = useRef<RAPIER.Collider | null>(null);
+  const plateCooldown = useRef(0);
+  /** While set, the arches ignore the ball: a plate shot has to reach its target. */
+  const plateShotUntil = useRef(0);
+  const royalReturn = useRef<RoyalReturn | null>(null);
+  /** Where the ball came to a stop, and what it was touching, for tracing stuck balls. */
+  const stalls = useRef<{ at: number; x: number; z: number; speed: number; mode: string; touching: [number, number, number][] }[]>([]);
+  const royalTargets = useRef(new Map<number, number>());
+  const litTargets = useRef(new Set<number>());
+  const topBumperContacts = useRef(new Set<number>());
+  const racketCapture = useRef<{ from: number; startedAt: number; x: number; y: number; z: number } | null>(null);
+  const racketArmed = useRef(true);
+  /** Set after a shot leaves the bumper, so the halves cannot grab it again. */
+  const topCooldown = useRef(0);
+  /** A ball in the two bumper halves: which caught it and which will fire it on. */
+  const topCapture = useRef<{
+    startedAt: number;
+    start: THREE.Vector3;
+    catcher: 0 | 1;
+    receiver: 0 | 1;
+  } | null>(null);
   const ballReturn = useRef<BallReturn | null>(null);
   const shooterGate = useRef<ShooterGate | null>(null);
+  /** Which flipper the bumper will fire at next: +1 the left, -1 the right. */
+  const topShotSide = useRef(1);
+  /** When each flipper's swing ends. A press stamps this and nothing else. */
+  const flipPulse = useRef({ left: 0, right: 0 });
   const flip = useRef({
     left: FLIP_REST,
     right: -FLIP_REST,
@@ -1297,13 +1636,15 @@ function Pinball({
       // The table is flat on screen; the slope is this constant pull toward the player.
       const w = new RAPIER.World({ x: DOWNHILL * SPEED, y: -9.81, z: 0 });
       w.timestep = 1 / 240;
-      const gate = new ShooterGate(w, PLAY.y, BALL_R);
+      const gate = new ShooterGate(w, PLAY.y, BALL_R, !royal);
       shooterGate.current = gate;
 
-      addTableContainment(w, PLAY.y, HALF_L, HALF_W);
+      addTableContainment(w, PLAY.y, royal);
 
       // Playfield floor.
-      for (const { x0, x1, z0, z1 } of BED_SECTIONS) {
+      for (const { x0, x1, z0, z1 } of royal
+        ? [{ x0: FIELD.head, x1: DRAIN_EDGE, z0: ROYAL_RIGHT, z1: ROYAL_LEFT }, BED_SECTIONS[1]!]
+        : BED_SECTIONS) {
         w.createCollider(
           RAPIER.ColliderDesc.cuboid((x1 - x0) / 2, .008, (z1 - z0) / 2)
             .setTranslation((x0 + x1) / 2, PLAY.y, (z0 + z1) / 2)
@@ -1330,14 +1671,123 @@ function Pinball({
         return collider;
       };
 
-      // Top bumper: three boxes traced from its own artwork. The middle is shallower
-      // than the wings, so one box across the whole thing would block the dip.
+      if (royal) {
+        royalTargets.current.clear();
+        litTargets.current.clear();
+        ROYAL_TARGETS.forEach((z, index) => {
+          const target = box(.009, .026, ROYAL_TARGET_X, z, .55);
+          royalTargets.current.set(target.handle, index);
+        });
+        {
+          const lan = ROYAL_TUNNEL;
+          const deck = PLAY.y + .008;
+          // The frame wall on the outside, and the lane's own wall on the field side.
+          // It runs past the lane's head end, up to where the head rail takes over: the
+          // window between the two used to let a ball slip off the deck and vanish.
+          const outerFrom = -.22;
+          w.createCollider(RAPIER.ColliderDesc.cuboid((lan.seat - outerFrom) / 2, .024, .026)
+            .setTranslation((outerFrom + lan.seat) / 2, deck + .024, ROYAL_LEFT + .012)
+            .setFriction(.04)
+            .setRestitution(.45));
+          const wallTo = FIELD.foot - .047;
+          w.createCollider(RAPIER.ColliderDesc.cuboid((wallTo - ROYAL_MOUTH.x1) / 2, .024, .006)
+            .setTranslation((ROYAL_MOUTH.x1 + wallTo) / 2, deck + .024, lan.centre - lan.width / 2 - .006)
+            .setFriction(.05)
+            .setRestitution(.4));
+          // The spring's seat: a ball rolling in from the hole stops against it, exactly
+          // where the plunger holds it, so loading the lane never snaps it into place.
+          // The one-way gate at the lane mouth: a thin flap the ball pushes open on its
+          // way out, and which shuts again before anything can come back in.
+          {
+            const gate = w.createCollider(
+              RAPIER.ColliderDesc.cuboid(.004, .032, (ROYAL_GATE.z1 - ROYAL_GATE.z0) / 2)
+                .setTranslation(ROYAL_GATE.x, PLAY.y + .008 + .032, (ROYAL_GATE.z0 + ROYAL_GATE.z1) / 2)
+                .setFriction(.02)
+                .setRestitution(.2),
+            );
+            gateCollider.current = gate;
+          }
+
+          // The blue cover is solid, and any ball that touches it is thrown at the right
+          // head target. Collider and artwork come from one record, so they cannot drift.
+          {
+            const prism = bluePlatePrism(PLAY.y + .008);
+            const half = (prism.top - prism.bottom) / 2;
+            const hull = new Float32Array(18);
+            prism.corners.forEach(([px, pz], i) => {
+              hull[i * 3] = px;
+              hull[i * 3 + 1] = prism.bottom;
+              hull[i * 3 + 2] = pz;
+              hull[(i + 3) * 3] = px;
+              hull[(i + 3) * 3 + 1] = prism.bottom + half * 2;
+              hull[(i + 3) * 3 + 2] = pz;
+            });
+            const body = RAPIER.ColliderDesc.convexHull(hull);
+            if (body) {
+              plateCollider.current = w.createCollider(body.setFriction(.04).setRestitution(.25));
+            }
+          }
+
+          // Each arch is a real body: short colliders chained along its curve, so a ball
+          // meets the rubber instead of sailing through it.
+          for (const arch of ROYAL_ARCHES) {
+            const radius = .095 * 1.5;
+            const points: [number, number][] = [];
+            for (let i = 0; i <= 9; i += 1) {
+              const th = Math.PI / 2 - 1 + (2 * i) / 9;
+              const lx = Math.cos(th) * radius;
+              const lz = Math.sin(th) * radius;
+              points.push([
+                arch.x + lx * Math.cos(arch.aim) + lz * Math.sin(arch.aim),
+                arch.z - lx * Math.sin(arch.aim) + lz * Math.cos(arch.aim),
+              ]);
+            }
+            for (let i = 0; i < points.length - 1; i += 1) {
+              const [x0, z0] = points[i]!;
+              const [x1, z1] = points[i + 1]!;
+              const dx = x1 - x0;
+              const dz = z1 - z0;
+              const len = Math.hypot(dx, dz);
+              w.createCollider(
+                RAPIER.ColliderDesc.cuboid(len / 2 + .002, .03, .018)
+                  .setTranslation((x0 + x1) / 2, PLAY.y + .03, (z0 + z1) / 2)
+                  .setRotation(quatFromY(Math.atan2(-dz, dx)))
+                  .setFriction(.06)
+                  .setRestitution(.45),
+              );
+            }
+          }
+
+          // The sling plates are solid here: no gap around them for the ball to slip by.
+          for (const side of [1, -1] as const) {
+            const p = slingPlacement(side);
+            const px = p.x + SLING_DROP + (side < 0 ? SLING_RIGHT_DROP : 0);
+            const pz = p.z + SLING_SIDEWAYS + (side < 0 ? SLING_RIGHT_EXTRA : 0);
+            const theta = p.theta + Math.PI + (side > 0 ? Math.PI / 6 : -Math.PI / 6 - Math.PI / 18);
+            w.createCollider(RAPIER.ColliderDesc.cuboid(.047, .022, .064)
+              .setTranslation(px, PLAY.y + .03, pz)
+              .setRotation(quatFromY(theta))
+              .setFriction(.06)
+              .setRestitution(.55));
+          }
+          w.createCollider(RAPIER.ColliderDesc.cuboid(.003, .012, lan.width / 2)
+            .setTranslation(ROYAL_LOADED.x + BALL_R + .003, deck + .012, lan.centre)
+            .setFriction(.3)
+            .setRestitution(.1));
+        }
+      }
+
+      // Top bumper: two boxes, one for each half that is actually drawn. The halves are
+      // cut 60 mm either side of the centre line, so the middle is left open — the old
+      // third box sat in that gap as an invisible slab and captured balls hit nothing.
+      topBumperContacts.current.clear();
+      shared.topCaptureAt = null;
+      shared.topEjectAt = null;
       for (const part of [
-        { dx: -0.003, dz: 0.066, hx: 0.047, hz: 0.033 },
-        { dx: -0.012, dz: 0.0, hx: 0.032, hz: 0.033 },
-        { dx: -0.003, dz: -0.066, hx: 0.047, hz: 0.033 },
+        { dx: -0.003, dz: 0.093, hx: 0.047, hz: 0.033 },
+        { dx: -0.003, dz: -0.093, hx: 0.047, hz: 0.033 },
       ]) {
-        w.createCollider(
+        const contact = w.createCollider(
           RAPIER.ColliderDesc.cuboid(part.hx, 0.022, part.hz)
             .setTranslation(
               BUMPER_TOP_POS[0] + part.dx,
@@ -1347,6 +1797,7 @@ function Pinball({
             .setFriction(0.06)
             .setRestitution(0.55),
         );
+        topBumperContacts.current.add(contact.handle);
       }
 
       // The slingshot plates are deliberately NOT solid: a solid body trapped the
@@ -1355,12 +1806,12 @@ function Pinball({
       // Funnels: two walls per side running from the side rail down to the flipper
       // pivot. Anything coming down the side is delivered onto a flipper, which is
       // what keeps the ball alive.
-      for (const side of [1, -1] as const) {
+      for (const side of royal ? [] : [1, -1] as const) {
         const pts: [number, number][] = [
           // Upper end meets the side wall, so nothing can perch on the tip or slip
           // behind it.
-          [0.04, side > 0 ? HALF_W - 0.012 : DIVIDER_Z + 0.008],
-          [0.2, M(side * 0.16)],
+          [0.04, side > 0 ? ELBOW.z : DIVIDER_Z + 0.008],
+          side > 0 ? [ELBOW.x, ELBOW.z] : [.2, M(-.16)],
           // Lower end lands on the flipper hinge.
           [0.34, M(side * 0.112)],
         ];
@@ -1391,26 +1842,28 @@ function Pinball({
       // Bumpers: solid, but they score and kick by their ring rather than by the
       // contact, so the collider only carries the artwork's shape. Restitution stays
       // modest because the ring answers before the ball reaches the surface.
-      BUMPERS.forEach((b) => {
+      bellsFor(royal).forEach((b) => {
         w.createCollider(
-          RAPIER.ColliderDesc.ball(BELL_R)
-            .setTranslation(b.x, PLAY.y + 0.034, M(b.dz))
+          RAPIER.ColliderDesc.ball(BELL_BODY_R)
+            .setTranslation(b.x, PLAY.y + BELL_BODY_R, M(b.dz))
             .setFriction(0.02)
             .setRestitution(0.5),
         );
       });
 
-      // Drop targets: a diamond of six in the middle of the field.
-      for (const [tx, tz] of [
-        [-0.03, -0.02],
-        [-0.03, 0.02],
-        [-0.06, -0.05],
-        [-0.06, 0.05],
-        [0.0, -0.055],
-        [0.0, 0.055],
-      ]) {
-        const c = box(0.008, 0.014, tx!, M(tz!), 0.7);
-        scoring.current[c.handle] = 50;
+      // Drop targets: a diamond of six in the middle of the field, on the base deck only.
+      if (!royal) {
+        for (const [tx, tz] of [
+          [-0.03, -0.02],
+          [-0.03, 0.02],
+          [-0.06, -0.05],
+          [-0.06, 0.05],
+          [0.0, -0.055],
+          [0.0, 0.055],
+        ]) {
+          const c = box(0.008, 0.014, tx!, M(tz!), 0.7);
+          scoring.current[c.handle] = 50;
+        }
       }
 
       // Posts. The lower arc of the big ring is skipped, matching the switched-off
@@ -1427,16 +1880,21 @@ function Pinball({
           scoring.current[c.handle] = 10;
         }
       };
-      ring(-0.02, M(0), 0.13, 12, true);
-      ring(-0.27, M(0), 0.075, 8);
+      // The base deck's rollover dots. Their artwork is gone from the upgraded deck, so
+      // their colliders go with it: 20 invisible posts around the middle were catching
+      // balls that came down the centre line.
+      if (!royal) {
+        ring(-0.02, M(0), 0.13, 12, true);
+        ring(-0.27, M(0), 0.075, 8);
+      }
 
       // Flippers: kinematic, so a rotation drags the ball rather than teleporting it.
       const makeFlipper = (side: 1 | -1) => {
         const body = w.createRigidBody(
           RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(
-            0.34,
+            FLIPPER_X,
             PLAY.y + 0.02,
-            M(side * 0.112),
+            M(side * FLIPPER_HALF_SPACING),
           ),
         );
         w.createCollider(
@@ -1578,6 +2036,12 @@ function Pinball({
           bellLevel: { ...shared.bellLevel },
         };
       };
+      // Records where the ball comes to a stop, and which colliders it is resting on,
+      // so a "the ball sticks here" report can be traced to an actual body.
+      (window as unknown as { __stalls?: () => unknown }).__stalls = () => stalls.current;
+      (window as unknown as { __clearStalls?: () => void }).__clearStalls = () => {
+        stalls.current = [];
+      };
       // Fires a sling's arc on demand, for tuning the flash without waiting for a hit.
       (window as unknown as { __slingFlash?: (side: 1 | -1) => void }).__slingFlash = (side) => {
         shared.slingFlash[side] = performance.now();
@@ -1586,6 +2050,10 @@ function Pinball({
       (window as unknown as { __bumpFlash?: (id: number) => void }).__bumpFlash = (id) => {
         shared.flash[id] = performance.now();
       };
+      resetThrower();
+      shared.score = startScore;
+      shared.charge = 0;
+      shared.plungerHeld = false;
       shared.onScore = onScore;
       setReady(true);
       onPhysicsReady();
@@ -1601,13 +2069,18 @@ function Pinball({
           if (mode.current === "idle" && !e.repeat) shared.plungerHeld = true;
           return;
         }
+        // A flipper cannot be held: each press swings it and lets it fall back by
+        // itself. Auto-repeat and presses during a swing are ignored, so mashing the
+        // key cannot keep it pinned up either.
         if (e.code === "ArrowLeft" || e.code === "KeyA") {
-          if (flip.current.leftTarget === FLIP_REST) audio.flipper();
-          flip.current.leftTarget = FLIP_REST + FLIP_SWING;
+          if (e.repeat || performance.now() < flipPulse.current.left) return;
+          flipPulse.current.left = performance.now() + FLIP_PULSE_MS;
+          audio.flipper();
         }
         if (e.code === "ArrowRight" || e.code === "KeyD") {
-          if (flip.current.rightTarget === -FLIP_REST) audio.flipper();
-          flip.current.rightTarget = -FLIP_REST - FLIP_SWING;
+          if (e.repeat || performance.now() < flipPulse.current.right) return;
+          flipPulse.current.right = performance.now() + FLIP_PULSE_MS;
+          audio.flipper();
         }
       };
       const up = (e: KeyboardEvent) => {
@@ -1619,21 +2092,21 @@ function Pinball({
           mode.current = "play";
           (window as unknown as { __fires?: number }).__fires =
             ((window as unknown as { __fires?: number }).__fires ?? 0) + 1;
-          const speed = launchSpeed(shared.charge) * SPEED;
+          const speed = launchSpeed(shared.charge) * SPEED * (royal ? ROYAL_SPRING : 1);
           audio.launch(shared.charge);
           gate.open();
-          ball.setLinvel({ x: -speed, y: 0, z: 0 }, true);
+          ball.setLinvel(
+            royal
+              ? { x: -speed, y: 0, z: (ROYAL_TUNNEL.centre - ROYAL_LOADED.z) * 8 }
+              : { x: -speed, y: 0, z: 0 },
+            true,
+          );
           (window as unknown as { __fireVel?: unknown }).__fireVel = ball.linvel();
           shared.charge = 0;
           onCharge(0);
           return;
         }
-        if (e.code === "ArrowLeft" || e.code === "KeyA") {
-          flip.current.leftTarget = FLIP_REST;
-        }
-        if (e.code === "ArrowRight" || e.code === "KeyD") {
-          flip.current.rightTarget = -FLIP_REST;
-        }
+        // Releasing does nothing: the pulse already decided when the swing ends.
       };
 
       window.addEventListener("keydown", down);
@@ -1691,7 +2164,7 @@ function Pinball({
     const now = performance.now();
     const t = ball.translation();
 
-    BUMPERS.forEach((b, index) => {
+    bellsFor(royal).forEach((b, index) => {
       if (now < (bellCooldown.current[index] ?? 0)) return;
       const bz = M(b.dz);
       const dx = t.x - b.x;
@@ -1708,10 +2181,11 @@ function Pinball({
       shared.onScore?.(shared.score);
 
       // Radial, with a fallback when the ball is dead centre so it never sits there.
-      const dir =
+      const radial =
         distance > 0.004
           ? { x: dx / distance, z: dz / distance }
           : { x: 0.6, z: t.z >= bz ? 0.8 : -0.8 };
+      const dir = throwBall("bell-" + index, radial, BELL_SPREAD);
 
       // Clear the bell before the kick: inside the collider the solver would spend the
       // impulse pushing the ball back out instead.
@@ -1740,7 +2214,7 @@ function Pinball({
     // Only a ball climbing the table counts. One falling on to an arrow is ignored.
     if (v.x > -ARROW_ARRIVE_SPEED) return;
 
-    for (const arrow of SIDE_ARROWS) {
+    for (const arrow of (royal ? ROYAL_ARROW_SPOTS : SIDE_ARROWS)) {
       if (now < (sideArrowCooldown.current[arrow.index] ?? 0)) continue;
       if (Math.hypot(t.x - arrow.x, t.z - arrow.z) > ARROW_REACH) continue;
       sideArrowCooldown.current[arrow.index] = now + ARROW_COOLDOWN_MS;
@@ -1748,8 +2222,9 @@ function Pinball({
       const dx = arrow.toX - t.x;
       const dz = arrow.toZ - t.z;
       const length = Math.hypot(dx, dz) || 1;
+      const aim = throwBall("arrow-" + arrow.index, { x: dx / length, z: dz / length }, ARROW_SPREAD);
       ball.setLinvel(
-        { x: (dx / length) * ARROW_SHOT_SPEED, y: 0.12, z: (dz / length) * ARROW_SHOT_SPEED },
+        { x: aim.x * ARROW_SHOT_SPEED, y: 0.12, z: aim.z * ARROW_SHOT_SPEED },
         true,
       );
 
@@ -1763,6 +2238,193 @@ function Pinball({
     const w = world.current;
     const ball = liveBall.current;
     if (!w || !ball) return;
+
+    // The one-way gate: open while the ball is still in the lane, shut the moment it is
+    // out in the field, so it can never come back down the tunnel.
+    if (royal && gateCollider.current) {
+      const here = ball.translation();
+      const speed = ball.linvel();
+      // Open only for a ball still inside the lane and travelling out of it. Anything
+      // coming the other way, or already out in the field, meets a shut door.
+      const leaving = here.x > ROYAL_GATE.x && speed.x < -.05;
+      gateCollider.current.setEnabled(!leaving);
+      gateState.open = THREE.MathUtils.lerp(gateState.open, leaving ? 1 : 0, Math.min(1, delta * 18));
+    }
+
+    // A ball caught by an arch rides its inner face and leaves at the far end.
+    const ride = archRide.current;
+    if (ride) {
+      const arch = ROYAL_ARCHES[ride.index]!;
+      const now = performance.now();
+      const p = Math.min(1, (now - ride.startedAt) / (ARCH_RIDE_SECONDS * 1000));
+      const ease = p * p * (3 - 2 * p);
+      const theta = ride.from + (ride.to - ride.from) * ease;
+      const deck = PLAY.y + .008 + BALL_R;
+      // Where the ball sits for a given angle along the inner face. It rides on the wall's
+      // inner face, not on the centreline: at ARCH_RADIUS - BALL_R the ball was 9 mm
+      // inside the collider and got squeezed out at the tips.
+      const rideRadius = ARCH_RADIUS - ARCH_WALL_HALF - BALL_R;
+      const place = (angle: number) => {
+        const lx = Math.cos(angle) * rideRadius;
+        const lz = Math.sin(angle) * rideRadius;
+        return {
+          x: arch.x + lx * Math.cos(arch.aim) + lz * Math.sin(arch.aim),
+          z: arch.z - lx * Math.sin(arch.aim) + lz * Math.cos(arch.aim),
+        };
+      };
+      const at = place(theta);
+      ball.setTranslation({ x: at.x, y: deck, z: at.z }, true);
+      ball.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      ball.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      ballRoot.current?.position.set(at.x, deck, at.z);
+      if (p >= 1) {
+        // Leave along the tangent the curve has at the exit end.
+        const ahead = place(theta + Math.sign(ride.to - ride.from) * .05);
+        const dx = ahead.x - at.x;
+        const dz = ahead.z - at.z;
+        const len = Math.hypot(dx, dz) || 1;
+        ball.setLinvel({ x: (dx / len) * ARCH_EXIT_SPEED, y: .1, z: (dz / len) * ARCH_EXIT_SPEED }, true);
+        archCooldown.current[ride.index] = now + ARCH_COOLDOWN_MS;
+        archRide.current = null;
+        audio.impact(.9);
+      }
+      return;
+    }
+
+    // The upgraded deck's return: spline down the groove, up through the hole, onto the
+    // spring. Stepped exactly like the base deck's trough.
+    const carried = royalReturn.current;
+    if (carried) {
+      const loaded = carried.step(delta);
+      ballRoot.current?.position.copy(carried.position);
+      ballRoot.current?.quaternion.copy(carried.rotation);
+      shared.liftY = carried.liftHeight - BALL_R;
+      if (loaded) {
+        royalReturn.current = null;
+        ball.setTranslation(
+          { x: ROYAL_LOADED.x, y: PLAY.y + .008 + BALL_R, z: ROYAL_LOADED.z },
+          true,
+        );
+        ball.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        ball.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        ball.setEnabled(!lockedRef.current);
+        mode.current = lockedRef.current ? "over" : "idle";
+        audio.impact(.22);
+      }
+      return;
+    }
+
+    // A drained ball is carried left down the groove and sinks into the hole by the
+    // spring, then comes back up out of it. Same slow trip as the old deck.
+    // A drained ball waits in the groove, then rises out of the hole by the spring.
+    if (drainAt.current && performance.now() >= drainAt.current) {
+      drainAt.current = 0;
+    }
+
+
+    // A target that took the ball holds it a moment, then sends it straight back down.
+    const targetHeld = targetShot.current;
+    if (targetHeld) {
+      const now = performance.now();
+      const elapsed = (now - targetHeld.startedAt) / 1000;
+      const deck = PLAY.y + .008 + BALL_R;
+      if (elapsed < TARGET_HOLD_SECONDS) {
+        ballRoot.current?.position.set(targetHeld.x, deck, targetHeld.z);
+      } else {
+        const outX = targetHeld.x + .05;
+        ball.setTranslation({ x: outX, y: deck, z: targetHeld.z }, true);
+        ballRoot.current?.position.set(outX, deck, targetHeld.z);
+        ball.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        const roll = throwBall("target", { x: 1, z: 0 }, TARGET_SPREAD);
+        ball.setLinvel({ x: roll.x * TARGET_SHOT_SPEED, y: 0, z: roll.z * TARGET_SHOT_SPEED }, true);
+        ball.setEnabled(!lockedRef.current);
+        mode.current = lockedRef.current ? "over" : "play";
+        targetShot.current = null;
+        audio.roll(TARGET_SHOT_SPEED);
+      }
+      return;
+    }
+
+    // A ball in a racket: sink it out of sight, then let the other one open and release.
+    const swallowed = racketCapture.current;
+    if (swallowed) {
+      const now = performance.now();
+      const elapsed = (now - swallowed.startedAt) / 1000;
+      if (elapsed < RACKET_SINK_SECONDS) {
+        const t = THREE.MathUtils.smoothstep(elapsed, 0, RACKET_SINK_SECONDS);
+        const sink = swallowed.y - RACKET_SINK_DEPTH * t;
+        ball.setTranslation({ x: swallowed.x, y: sink, z: swallowed.z }, true);
+        ball.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        ball.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        ballRoot.current?.position.set(swallowed.x, sink, swallowed.z);
+      } else if (ball.isEnabled()) {
+        ball.setEnabled(false);
+      } else if (elapsed >= RACKET_SINK_SECONDS + RACKET_HATCH_SECONDS) {
+        const out = RACKETS[1 - swallowed.from]!;
+        const deck = PLAY.y + .008 + BALL_R;
+        ball.setTranslation({ x: out.x, y: deck, z: out.z }, true);
+        ballRoot.current?.position.set(out.x, deck, out.z);
+        ball.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        ball.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        ball.setEnabled(!lockedRef.current);
+        mode.current = lockedRef.current ? "over" : "play";
+        racketCapture.current = null;
+        racketArmed.current = false;
+        racketState.from = null;
+        racketState.since = 0;
+      }
+      return;
+    }
+
+    const capture = topCapture.current;
+    if (capture) {
+      const now = performance.now();
+      const elapsed = (now - capture.startedAt) / 1000;
+      const [x, z] = BUMPER_TOP_POS;
+      // Each half sits at the cut face, so the pass runs from one to the other.
+      // Kept at rolling height the whole way: at pocket depth the ball is under the
+      // deck surface and vanishes for the length of the pass.
+      const pocketOf = (half: 0 | 1) =>
+        new THREE.Vector3(x, PLUNGER_Y, z + (half === 0 ? TOP_HALF_GAP : -TOP_HALF_GAP));
+      const catcher = pocketOf(capture.catcher);
+      const receiver = pocketOf(capture.receiver);
+      if (elapsed < TOP_HOLD_SECONDS) {
+        // Draw it in to the half that was hit.
+        const t = THREE.MathUtils.smoothstep(elapsed, 0, TOP_HOLD_SECONDS * .8);
+        ballRoot.current?.position.lerpVectors(capture.start, catcher, t);
+      } else if (elapsed < TOP_HOLD_SECONDS + TOP_PASS_SECONDS) {
+        // Hand it across to the other half.
+        const t = THREE.MathUtils.smoothstep(elapsed, TOP_HOLD_SECONDS, TOP_HOLD_SECONDS + TOP_PASS_SECONDS);
+        ballRoot.current?.position.lerpVectors(catcher, receiver, t);
+      } else {
+        // The receiving half always fires it straight down at the flippers.
+        shared.topCaptureAt = null;
+        shared.topEjectAt = now;
+        shared.topEjectHalf = capture.receiver;
+        audio.impact(.85);
+        // Aimed at one flipper or the other, never at the gap between the tips: that
+        // gap cannot be covered, and a shot down the middle is a free ball lost. It
+        // alternates, so the player knows which side is coming but not the line.
+        topShotSide.current = topShotSide.current > 0 ? -1 : 1;
+        const aim = new THREE.Vector3(
+          FLIPPER_X + .04,
+          PLUNGER_Y,
+          M(0) + topShotSide.current * TOP_SHOT_OFFSET,
+        );
+        const dir = aim.sub(receiver).normalize();
+        const launch = receiver.clone().addScaledVector(dir, .075);
+        topCooldown.current = now + TOP_COOLDOWN_MS;
+        ballRoot.current?.position.copy(launch);
+        ball.setTranslation(launch, true);
+        const speed = TOP_FIRE_SPEED;
+        ball.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        ball.setLinvel({ x: dir.x * speed, y: .08, z: dir.z * speed }, true);
+        ball.setEnabled(!lockedRef.current);
+        mode.current = lockedRef.current ? "over" : "play";
+        topCapture.current = null;
+      }
+      return;
+    }
 
     // The ball is audible: a rolling bed that follows its speed, and an impact
     // whenever its velocity changes sharply (a wall, a post, a flipper).
@@ -1785,10 +2447,24 @@ function Pinball({
       onCharge(shared.charge);
     }
 
-    // Rest the ball against the plunger while the lane is loaded.
+    // A royal ball rolls out of the hole and into the spring; the lane is loaded when
+    // it comes to rest.
+    if (royal && mode.current === "return") {
+      const at = ball.translation();
+      const v = ball.linvel();
+      // Only once it has rolled from the hole down to the spring, or it would load the
+      // lane on the frame it left the hole and the roll would never be seen.
+      if (at.x > ROYAL_LOADED.x - .02 && Math.hypot(v.x, v.z) < .12 && at.y < PLAY.y + .06) {
+        mode.current = "idle";
+      }
+    }
+
+    // Rest the ball at the foot of the launch lane while it is loaded.
     if (mode.current === "idle") {
       ball.setTranslation(
-        { x: PLUNGER_X + shared.charge * .016, y: PLUNGER_Y, z: CORRIDOR_Z },
+        royal
+          ? { x: ROYAL_LOADED.x + shared.charge * .016, y: PLAY.y + .008 + BALL_R, z: ROYAL_LOADED.z }
+          : { x: PLUNGER_X + shared.charge * .016, y: PLUNGER_Y, z: CORRIDOR_Z },
         true,
       );
       ball.setLinvel({ x: 0, y: 0, z: 0 }, true);
@@ -1803,6 +2479,10 @@ function Pinball({
       if (Math.abs(target - current) <= swing) return target;
       return current + Math.sign(target - current) * swing;
     };
+    // The pulse is the only thing that raises a flipper, and it expires on its own.
+    const flipNow = performance.now();
+    f.leftTarget = flipNow < flipPulse.current.left ? FLIP_REST + FLIP_SWING : FLIP_REST;
+    f.rightTarget = flipNow < flipPulse.current.right ? -FLIP_REST - FLIP_SWING : -FLIP_REST;
     f.left = step(f.left, f.leftTarget);
     f.right = step(f.right, f.rightTarget);
     leftBody.current?.setNextKinematicRotation(quatFromY(f.left));
@@ -1820,9 +2500,147 @@ function Pinball({
       while (acc.current >= w.timestep && steps < 12) {
         w.step(queue);
         if (mode.current === "play") {
-          shooterGate.current?.step(ball);
+          let hitTopBumper = false;
+          if (ball.translation().x < BUMPER_TOP_POS[0] + .09) {
+            const sphere = ball.collider(0);
+            w.contactPairsWith(sphere, (other) => {
+              const index = royalTargets.current.get(other.handle);
+              if (index !== undefined && !litTargets.current.has(index)) {
+                w.contactPair(sphere, other, (manifold) => {
+                  if (manifold.numSolverContacts() === 0 || litTargets.current.has(index)) return;
+                  litTargets.current.add(index);
+                  shared.score += litTargets.current.size === ROYAL_TARGETS.length ? 650 : 150;
+                  shared.onScore?.(shared.score);
+                  onRoyalTarget(index);
+                  audio.impact(1);
+                  // It takes the ball in and rolls it back down the table at a walk.
+                  const held = ball.translation();
+                  targetShot.current = {
+                    startedAt: performance.now(),
+                    x: held.x,
+                    z: ROYAL_TARGETS[index]!,
+                  };
+                  mode.current = "capture";
+                  ball.setEnabled(false);
+                });
+              }
+              if (performance.now() < topCooldown.current) return;
+              if (!topBumperContacts.current.has(other.handle)) return;
+              w.contactPair(sphere, other, (manifold) => {
+                if (manifold.numSolverContacts() > 0) hitTopBumper = true;
+              });
+            });
+          }
+          if (hitTopBumper) {
+            const hit = ball.translation();
+            const [x, z] = BUMPER_TOP_POS;
+            // +z is the left half, -z the right. Whichever is struck hands the ball to
+            // the other, and the other always fires it down at the flippers.
+            const catcher: 0 | 1 = hit.z >= z ? 0 : 1;
+            topCapture.current = {
+              startedAt: performance.now(),
+              start: new THREE.Vector3(hit.x, hit.y, hit.z),
+              catcher,
+              receiver: catcher === 0 ? 1 : 0,
+            };
+            shared.topCaptureAt = topCapture.current.startedAt;
+            shared.topCaptureHalf = catcher;
+            shared.topEjectAt = null;
+            mode.current = "capture";
+            audio.roll(0);
+            ball.setEnabled(false);
+            acc.current = 0;
+            break;
+          }
+          shooterGate.current?.step(ball, w.timestep);
           strikeBells(ball);
           strikeArrows(ball);
+
+          // A ball touching any part of an arch's curve is caught and ridden along it.
+          // Not while a plate shot is in flight, though: that shot crosses the right arch's
+          // mouth on its way to the target, and used to be swallowed there instead.
+          if (royal && !archRide.current && performance.now() > plateShotUntil.current) {
+            const here = ball.translation();
+            ROYAL_ARCHES.forEach((arch, i) => {
+              if (archRide.current) return;
+              if (performance.now() < (archCooldown.current[i] ?? 0)) return;
+              const dx = here.x - arch.x;
+              const dz = here.z - arch.z;
+              const radius = Math.hypot(dx, dz);
+              // Anything inside the mouth, corner to corner: the ball does not have to
+              // touch the rubber precisely, it only has to be in the curve's mouth.
+              if (radius > ARCH_RADIUS + .04) return;
+              const ca = Math.cos(arch.aim);
+              const sa = Math.sin(arch.aim);
+              const theta = Math.atan2(dx * sa + dz * ca, dx * ca - dz * sa);
+              const from = Math.PI / 2 - ARCH_SPAN;
+              const to = Math.PI / 2 + ARCH_SPAN;
+              if (theta < from - .2 || theta > to + .2) return;
+              // Ride to the far end, never back to the one the ball arrived at: caught
+              // at a tip, the old rule had it sitting still for the whole ride before it
+              // let go, which read as a one-second stall.
+              const near = THREE.MathUtils.clamp(theta, from, to);
+              archRide.current = {
+                index: i,
+                from: near,
+                to: near > Math.PI / 2 ? from : to,
+                startedAt: performance.now(),
+              };
+              boosterState.hit[i] = performance.now();
+              ball.setEnabled(true);
+              audio.impact(.7);
+            });
+          }
+
+          // Anything that touches the blue cover is thrown at the right head target.
+          if (royal && plateCollider.current) {
+            const sphere = ball.collider(0);
+            const now = performance.now();
+            let struck = false;
+            w.contactPairsWith(sphere, (other) => {
+              if (struck || other.handle !== plateCollider.current!.handle) return;
+              if (now < plateCooldown.current) return;
+              w.contactPair(sphere, other, (manifold) => {
+                if (manifold.numSolverContacts() > 0) struck = true;
+              });
+            });
+            if (struck) {
+              const here = ball.translation();
+              const dx = BLUE_PLATE_TARGET.x - here.x;
+              const dz = BLUE_PLATE_TARGET.z - here.z;
+              const len = Math.hypot(dx, dz) || 1;
+              // Still aimed at the amber rectangle, just not always along the same line.
+              const aim = throwBall("plate", { x: dx / len, z: dz / len }, PLATE_SPREAD);
+              plateCooldown.current = now + PLATE_COOLDOWN_MS;
+              plateShotUntil.current = now + 700;
+              ball.setLinvel(
+                { x: aim.x * PLATE_SHOT_SPEED, y: .12, z: aim.z * PLATE_SHOT_SPEED },
+                true,
+              );
+              shared.score += 15;
+              shared.onScore?.(shared.score);
+              audio.impact(.8);
+            }
+          }
+
+          // The rackets swallow a ball that reaches them and hands it out the other side.
+          if (royal) {
+            const here = ball.translation();
+            if (!racketArmed.current) {
+              const clear = RACKETS.every((r) => Math.hypot(here.x - r.x, here.z - r.z) > RACKET_REACH * 2);
+              if (clear) racketArmed.current = true;
+            } else {
+              RACKETS.forEach((r, i) => {
+                if (racketCapture.current) return;
+                if (Math.hypot(here.x - r.x, here.z - r.z) > RACKET_REACH) return;
+                racketCapture.current = { from: i, startedAt: performance.now(), x: r.x, y: here.y, z: r.z };
+                racketState.from = i;
+                racketState.since = performance.now();
+                mode.current = "racket";
+                audio.roll(0);
+              });
+            }
+          }
         }
         acc.current -= w.timestep;
         steps += 1;
@@ -1870,6 +2688,8 @@ function Pinball({
       });
     }
 
+    if (topCapture.current) return;
+
     const returning = ballReturn.current;
     if (returning) {
       const loaded = returning.step(delta);
@@ -1898,15 +2718,21 @@ function Pinball({
     // handle: it is deterministic, and it cannot be broken by a collider handle
     // changing when the world is rebuilt. Bumpers are deliberately not here: they
     // are scored and kicked by their collider, in the drain above.
+    // Both decks have the sling plates; the base chevrons below are base-only, since the
+    // upgraded deck draws none there.
     if (mode.current === "play") {
       const t = ball.translation();
       const now = performance.now();
 
       for (const side of [1, -1] as const) {
         const plate = slingPlacement(side);
-        const dx = t.x - plate.x;
-        const dz = t.z - plate.z;
-        if (Math.hypot(dx, dz) > SLING_REACH) continue;
+        // Follow the plate where it is actually drawn, and reach past its corners.
+        const plateX = plate.x + (royal ? SLING_DROP + (side < 0 ? SLING_RIGHT_DROP : 0) : 0);
+        const plateZ = plate.z + (royal ? SLING_SIDEWAYS + (side < 0 ? SLING_RIGHT_EXTRA : 0) : 0);
+        const reach = royal ? SLING_REACH * 1.25 : SLING_REACH;
+        const dx = t.x - plateX;
+        const dz = t.z - plateZ;
+        if (Math.hypot(dx, dz) > reach) continue;
         if (now < (slingCooldown.current[side] ?? 0)) continue;
         slingCooldown.current[side] = now + 260;
 
@@ -1929,27 +2755,37 @@ function Pinball({
         const angle =
           Math.atan2(mixZ / mixLen, mixX / mixLen) + (Math.random() - 0.5) * (Math.PI / 6);
 
+        // On the upgraded deck the plate is a live conductor: it throws the ball back
+        // exactly opposite the way it arrived, so the hit reads as a reflection.
+        const royalBoost = Math.min(MAX_SPEED, Math.max(2.6 * SPEED, incoming * 1.15));
         const boost = Math.min(
           MAX_SPEED,
           Math.max(3.5 * SPEED, incoming * 1.2 + 1.2 * SPEED),
         );
-        const vx = Math.cos(angle) * boost;
-        const vz = Math.sin(angle) * boost;
+        const inV = ball.linvel();
+        // The mirror is exact, which used to make two facing plates orbit for ever, so
+        // the reflected line is nudged. The base table already spreads by pi/6.
+        const mirror = throwBall("sling-" + side, { x: -inV.x, z: -inV.z }, SLING_SPREAD);
+        const vx = royal ? mirror.x * (royalBoost / (incoming || 1)) : Math.cos(angle) * boost;
+        const vz = royal ? mirror.z * (royalBoost / (incoming || 1)) : Math.sin(angle) * boost;
 
         shared.score += 25;
         shared.onScore?.(shared.score);
         shared.slingFlash[side] = now;
         audio.impact(1);
 
-        ball.setTranslation(
-          { x: t.x, y: PLAY.y + 0.025, z: plate.z + inward * 0.06 },
-          true,
-        );
+        // The royal plate reflects in place, so the ball keeps the spot it struck.
+        if (!royal) {
+          ball.setTranslation(
+            { x: t.x, y: PLAY.y + 0.025, z: plate.z + inward * 0.06 },
+            true,
+          );
+        }
         ball.setLinvel({ x: vx, y: 0.15, z: vz }, true);
       }
 
       // The chevrons fire the ball out to their own side, gently.
-      for (const arrow of TOP_ARROWS) {
+      for (const arrow of royal ? [] : TOP_ARROWS) {
         const ax = t.x - arrow.x;
         const az = t.z - arrow.z;
         if (Math.hypot(ax, az) > 0.055) continue;
@@ -1957,7 +2793,8 @@ function Pinball({
         arrowCooldown.current[arrow.side] = now + 300;
 
         audio.chevron(arrow.side);
-        ball.setLinvel({ x: -0.55 * SPEED, y: 0.12, z: arrow.side * 2.8 * SPEED }, true);
+        const direction = rotate2({ x: 2.8 * SPEED, z: 0 }, arrow.rot);
+        ball.setLinvel({ ...direction, y: 0.12 }, true);
       }
     }
 
@@ -1966,6 +2803,27 @@ function Pinball({
     if (mode.current === "play") {
       const v = ball.linvel();
       const speed = Math.hypot(v.x, v.z);
+      // Log a near-stop with the bodies it is touching, so a stuck ball can be traced.
+      if (speed < 0.05) {
+        const now = performance.now();
+        const log = stalls.current;
+        if (!log.length || now - log[log.length - 1]!.at > 250) {
+          const touches: [number, number, number][] = [];
+          const sphere = ball.collider(0);
+          w.contactPairsWith(sphere, (other) => {
+            // contactPairsWith walks broad-phase pairs, so ask the manifold whether the
+            // two are actually touching before recording the body.
+            w.contactPair(sphere, other, (manifold) => {
+              if (manifold.numSolverContacts() === 0) return;
+              const at = other.translation();
+              touches.push([+at.x.toFixed(3), +at.y.toFixed(3), +at.z.toFixed(3)]);
+            });
+          });
+          const at = ball.translation();
+          log.push({ at: now, x: at.x, z: at.z, speed, mode: mode.current, touching: touches });
+          if (log.length > 40) log.shift();
+        }
+      }
       if (speed > MAX_SPEED) {
         const k = MAX_SPEED / speed;
         ball.setLinvel({ x: v.x * k, y: v.y, z: v.z * k }, true);
@@ -2007,15 +2865,30 @@ function Pinball({
         shared.charge = 0;
         onCharge(0);
         mode.current = "return";
-        const start = inTrough
-          ? new THREE.Vector3(t.x, t.y, t.z)
-          : new THREE.Vector3(DRAIN_EDGE, PLAY.y - .019, CENTER_Z);
-        const velocity = ball.linvel();
-        ballReturn.current = new BallReturn(
-          start, new THREE.Quaternion(r.x, r.y, r.z, r.w),
-          new THREE.Vector3(velocity.x, velocity.y, velocity.z), LOADED_BALL, BALL_R,
-        );
-        ball.setEnabled(false);
+        if (royal) {
+          // Same authored return as the old deck: a spline down the groove, up through
+          // the hole by the spring, then onto the seat.
+          drainAt.current = 0;
+          royalReturn.current = new RoyalReturn(
+            new THREE.Vector3(t.x, t.y, t.z),
+            new THREE.Quaternion(r.x, r.y, r.z, r.w),
+            new THREE.Vector3(ball.linvel().x, ball.linvel().y, ball.linvel().z),
+            new THREE.Vector3(ROYAL_LOADED.x - ROYAL_HOLE_BACK, PLAY.y + .008 - .052, ROYAL_LOADED.z),
+            new THREE.Vector3(ROYAL_LOADED.x, PLAY.y + .008 + BALL_R, ROYAL_LOADED.z),
+            BALL_R,
+          );
+          ball.setEnabled(false);
+        } else {
+          const start = inTrough
+            ? new THREE.Vector3(t.x, t.y, t.z)
+            : new THREE.Vector3(DRAIN_EDGE, PLAY.y - .019, CENTER_Z);
+          const velocity = ball.linvel();
+          ballReturn.current = new BallReturn(
+            start, new THREE.Quaternion(r.x, r.y, r.z, r.w),
+            new THREE.Vector3(velocity.x, velocity.y, velocity.z), LOADED_BALL, BALL_R,
+          );
+          ball.setEnabled(false);
+        }
       }
     }
   });
@@ -2026,10 +2899,10 @@ function Pinball({
         <primitive object={ballModel} />
       </group>
 
-      <group ref={leftFlip} position={[0.34, PLAY.y + 0.02, M(0.112)]} scale={[1, 1.15, 1]}>
+      <group ref={leftFlip} position={[FLIPPER_X, PLAY.y + 0.02, M(FLIPPER_HALF_SPACING)]} scale={[1, 1.15, 1]}>
         <FlipperMesh side={1} />
       </group>
-      <group ref={rightFlip} position={[0.34, PLAY.y + 0.02, M(-0.112)]} scale={[1, 1.15, 1]}>
+      <group ref={rightFlip} position={[FLIPPER_X, PLAY.y + 0.02, M(-FLIPPER_HALF_SPACING)]} scale={[1, 1.15, 1]}>
         <FlipperMesh side={-1} />
       </group>
     </>
@@ -2076,7 +2949,55 @@ function BackboxLcd({ score, balls }: { score: number; balls: number }) {
   );
 }
 
-function Cabinet({ score, balls, mobile = false }: { score: number; balls: number; mobile?: boolean }) {
+function PlayfieldObjects({ royal, half }: { royal: boolean; half?: 1 | -1 }) {
+  return (
+    <>
+      {/* The slate and the cabinet walls are the bed and the frame, not the sheet: a
+          leaf leaves them out, so folding a leaf does not fold the table with it. */}
+      {half === undefined && <Slate royal={royal} />}
+      {bellsFor(royal).map((b, i) => (
+        // A leaf only carries the bells printed on it; with no half, both are drawn.
+        half !== undefined && (b.dz > 0 ? 1 : -1) !== half ? null : (
+          <Bumper key={i} id={i} x={b.x} z={M(b.dz)} color={b.color} />
+        )
+      ))}
+
+      {/* The royal deck clears the middle: no drop targets, no rollover dots. */}
+      {!royal && <DropTargets />}
+      {!royal && <RolloverRing z={M(0)} />}
+      <SideArrows royal={royal} half={half} />
+
+      {(!half || half === 1) && <PlungerSpring royal={royal} />}
+      {(!half || half === 1) && <LaneArrows royal={royal} />}
+      {(!half || half === 1) && <Slingshot side={1} royal={royal} />}
+      {(!half || half === -1) && <Slingshot side={-1} royal={royal} />}
+      {(!half || half === 1) && <Post x={0.3} z={M(0.2)} />}
+      {(!half || half === -1) && <Post x={0.3} z={M(-0.2)} />}
+
+      {!royal && <>
+        <LaneWall side={1} />
+        <LaneWall side={-1} />
+      </>}
+
+      {/* The split bumper stands alone on the upgraded deck, so its arrows go. */}
+      {!royal && <TopArrows />}
+      {royal ? <TopBumperHalves half={half} /> : <TopBumper />}
+      {half === undefined && <TableWalls royal={royal} />}
+      {!royal && <TopRailArch />}
+      {!royal && <ReturnTrough />}
+      {royal && (!half || half === 1) && <RoyalLift />}
+    </>
+  );
+}
+
+function Cabinet({ score, balls, mobile = false, exchangeProgress, exchanging, upgraded }: {
+  score: number;
+  balls: number;
+  mobile?: boolean;
+  exchangeProgress: React.RefObject<number>;
+  exchanging: boolean;
+  upgraded: boolean;
+}) {
   const textures = useMemo(() => makeWoodTextures(), []);
   const wood = useMemo(
     () =>
@@ -2093,71 +3014,54 @@ function Cabinet({ score, balls, mobile = false }: { score: number; balls: numbe
   const outerW = PLAY.w + RAIL * 2;
   const outerL = PLAY.l + RAIL * 2;
 
+  const cabinetBody = useRef<THREE.Group>(null);
+  const bodyBottom = PLAY.y - .265;
+
+  useFrame(() => {
+    if (!cabinetBody.current) return;
+    const open = exchanging ? cabinetOpening(exchangeProgress.current) : 0;
+    cabinetBody.current.scale.set(1 - .15 * open, 1 - .48 * open, 1 - .25 * open);
+  });
+
   return (
     <group>
-      <Slate />
-      {!mobile && (
-        <GltfPart
-          url="/models/pinball/cabinet_frame.glb"
-          mapping={{ CabinetFrame: wood }}
-          position={[0, PLAY.y - 0.0475, 0]}
-        />
+      {(!mobile || exchanging || upgraded) && (
+        <CabinetRim material={wood} progress={exchangeProgress} running={exchanging} />
       )}
 
-      {BUMPERS.map((b, i) => (
-        <Bumper key={i} id={i} x={b.x} z={M(b.dz)} color={b.color} />
-      ))}
-
-      <DropTargets />
-      <RolloverRing z={M(0)} />
-      <SideArrows />
-
-      <PlungerSpring />
-      <ApronCard />
-      <LaneArrows />
-      <Slingshot side={1} />
-      <Slingshot side={-1} />
-      <Post x={0.3} z={M(0.2)} />
-      <Post x={0.3} z={M(-0.2)} />
-
-      <LaneWall side={1} />
-      <LaneWall side={-1} />
-
-      <TopArrows />
-      <TopBumper />
-      <TableWalls />
-      <ReturnTrough />
-
+      
       {!mobile && (
       <>
-      {/* Cabinet body: the box the playfield drops into. */}
-      <RoundedBox
-        args={[outerL / 2 + .025 + DRAIN_EDGE, .24, outerW + .05]}
-        radius={0.01}
-        smoothness={3}
-        position={[(DRAIN_EDGE - outerL / 2 - .025) / 2, PLAY.y - .145, 0]}
-        castShadow
-        receiveShadow
-      >
-        <primitive object={wood} attach="material" />
-      </RoundedBox>
-      <RoundedBox
-        args={[outerL / 2 + .025 - DRAIN_EDGE, .168, outerW + .05]}
-        radius={.01}
-        smoothness={3}
-        position={[(DRAIN_EDGE + outerL / 2 + .025) / 2, PLAY.y - .181, 0]}
-        castShadow
-        receiveShadow
-      >
-        <primitive object={wood} attach="material" />
-      </RoundedBox>
+      {/* Retract the lower shoulder below the opening while the rim is out. */}
+      <group ref={cabinetBody} position={[FIELD.centerX, bodyBottom, FIELD.centerZ]}>
+        <RoundedBox
+          args={[DRAIN_EDGE - FIELD.head + RAIL + .025, .24, outerW + .05]}
+          radius={0.01}
+          smoothness={3}
+          position={[(DRAIN_EDGE + FIELD.head - RAIL - .025) / 2 - FIELD.centerX, .12, 0]}
+          castShadow
+          receiveShadow
+        >
+          <primitive object={wood} attach="material" />
+        </RoundedBox>
+        <RoundedBox
+          args={[FIELD.foot + RAIL + .025 - DRAIN_EDGE, .168, outerW + .05]}
+          radius={.01}
+          smoothness={3}
+          position={[(DRAIN_EDGE + FIELD.foot + RAIL + .025) / 2 - FIELD.centerX, .084, 0]}
+          castShadow
+          receiveShadow
+        >
+          <primitive object={wood} attach="material" />
+        </RoundedBox>
+      </group>
 
       {/* Apron across the player's end. */}
       <RoundedBox
         args={[0.085, 0.13, outerW * 0.9]}
         radius={0.008}
         smoothness={2}
-        position={[outerL / 2 + .055, PLAY.y - .078, 0]}
+        position={[FIELD.foot + RAIL + .055, PLAY.y - .078, FIELD.centerZ]}
         castShadow
         receiveShadow
       >
@@ -2174,7 +3078,7 @@ function Cabinet({ score, balls, mobile = false }: { score: number; balls: numbe
         const top = PLAY.y - 0.26;
         const legLength = top;
         return (
-          <group key={`leg${i}`} position={[lx!, 0, lz!]}>
+          <group key={`leg${i}`} position={[lx! + FIELD.centerX, 0, lz! + FIELD.centerZ]}>
             <RoundedBox
               args={[0.052, legLength, 0.052]}
               radius={0.006}
@@ -2205,7 +3109,7 @@ function Cabinet({ score, balls, mobile = false }: { score: number; balls: numbe
       })}
 
       {/* Backbox at the far end, lid open. */}
-      <group position={[-(outerL / 2 + 0.1), PLAY.y + 0.2, 0]} rotation={[0, 0, 0.1]}>
+      <group position={[FIELD.head - RAIL - .1, PLAY.y + .2, FIELD.centerZ]} rotation={[0, 0, 0.1]}>
         <RoundedBox
           args={[0.13, 0.34, outerW * 0.86]}
           radius={0.01}
@@ -2270,21 +3174,30 @@ function BackglassScreen({ score, balls }: { score: number; balls: number }) {
 }
 
 /** A phone looks straight down the playfield: long axis up, flippers at the bottom. */
-function TableCamera({ mobile }: { mobile: boolean }) {
+function TableCamera({ mobile, royal }: { mobile: boolean; royal: boolean }) {
   const camera = useThree(({ camera }) => camera);
   const { width, height } = useThree(({ size }) => size);
   useLayoutEffect(() => {
-    if (!mobile || !width || !height) return;
+    if (!width || !height) return;
     const cam = camera as THREE.PerspectiveCamera;
+    const centerX = FIELD.centerX;
     const aspect = width / height;
-    const fov = (cam.fov * Math.PI) / 180;
-    const visible = Math.max(1.16, 0.58 / aspect);
+    const fov = THREE.MathUtils.degToRad(cam.fov);
+    const fieldWidth = royal ? ROYAL_FRAME_WIDTH : PLAY.w;
+    if (!mobile) {
+      const distance = (fieldWidth + .16) / (2 * aspect * Math.tan(fov / 2));
+      const zoom = royal ? Math.max(1, (distance + .45) / 2.6) : 1;
+      cam.position.set(centerX + (1.47 - centerX) * zoom, PLAY.y + (royal ? 2.2 : 2.07) * zoom, FIELD.centerZ);
+      cam.lookAt(centerX, PLAY.y + .02, FIELD.centerZ);
+      return;
+    }
+    const visible = Math.max(PLAY.l + .08, (fieldWidth + .08) / aspect);
     const distance = visible / (2 * Math.tan(fov / 2));
-    cam.position.set(0, PLAY.y + distance, 0);
+    cam.position.set(centerX, PLAY.y + distance, FIELD.centerZ);
     cam.up.set(-1, 0, 0);
-    cam.lookAt(0, PLAY.y, 0);
+    cam.lookAt(centerX, PLAY.y, FIELD.centerZ);
     cam.updateProjectionMatrix();
-  }, [mobile, camera, width, height]);
+  }, [mobile, camera, width, height, royal]);
   return null;
 }
 
@@ -2325,7 +3238,7 @@ function PinballResult({ score, replay, portal, mobile }: {
     <Html
       transform={!mobile}
       center={mobile}
-      position={[0, PLAY.y + .0082, 0]}
+      position={[FIELD.centerX, PLAY.y + .0082, FIELD.centerZ]}
       rotation={[-Math.PI / 2, 0, Math.PI / 2]}
       distanceFactor={mobile ? height / 1000 : .4}
       pointerEvents="none"
@@ -2389,6 +3302,31 @@ export function PinballTable({ onExit, onReady, loadingId, active = true }: {
   const [balls, setBalls] = useState(BALLS_PER_RUN);
   const [over, setOver] = useState(false);
   const [round, setRound] = useState(0);
+  const exchangeProgress = useRef(0);
+  const [phase, setPhase] = useState<"base" | "exchange" | "royal">("base");
+  // the rules card shows every time the player sits down, and the table waits for its X
+  const [introOpen, setIntroOpen] = useState(true);
+  const [hitTargets, setHitTargets] = useState<number[]>([]);
+  const preview = new URLSearchParams(window.location.search).get("upgrade") === "preview";
+  useEffect(() => {
+    if (active) setIntroOpen(true);
+  }, [active]);
+  const beginUpgrade = useCallback(() => {
+    setCharge(0);
+    setPhase("exchange");
+  }, []);
+  const landUpgrade = useCallback(() => {
+    setPhysicsReady(false);
+    setPhase("royal");
+  }, []);
+  const lightRoyalTarget = useCallback((index: number) => {
+    setHitTargets((targets) => [...targets, index]);
+  }, []);
+  useEffect(() => {
+    if (active && loadingId === undefined && physicsReady && !over && phase === "base" && (preview || score >= UPGRADE_AT)) {
+      beginUpgrade();
+    }
+  }, [active, loadingId, physicsReady, over, phase, preview, score, beginUpgrade]);
   const best = useRef(0);
   const resultLayer = useRef<HTMLDivElement>(null!);
   /** Phones get the bare playfield and a flat backglass instead of the cabinet. */
@@ -2414,11 +3352,18 @@ export function PinballTable({ onExit, onReady, loadingId, active = true }: {
     portrait.src = resultPortraitUrl;
   }, []);
 
+  /**
+   * Puts the machine back to the instant before the upgrade and lets the whole exchange
+   * play, so the sequence can be watched as often as it needs tuning.
+   */
   const replay = useCallback(() => {
-    setScore(0);
+    setScore(UPGRADE_AT);
     setCharge(0);
     setBalls(BALLS_PER_RUN);
     setOver(false);
+    setHitTargets([]);
+    setPhysicsReady(false);
+    setPhase("base");
     setRound((n) => n + 1);
   }, []);
 
@@ -2448,9 +3393,9 @@ export function PinballTable({ onExit, onReady, loadingId, active = true }: {
         shadows={coarse ? false : "percentage"}
         frameloop={active ? "always" : "never"}
         dpr={coarse ? [1, 1.25] : [1, 2]}
-        camera={{ position: [1.42, 2.72, 0], fov: 40, near: 0.02, far: 40 }}
-        gl={{ antialias: !coarse, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.05 }}
-        onCreated={({ camera }) => camera.lookAt(0, PLAY.y + 0.02, 0)}
+        camera={{ position: [1.47, 2.92, FIELD.centerZ], fov: 40, near: 0.02, far: 40 }}
+        gl={{ antialias: !coarse, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.05, localClippingEnabled: true }}
+        onCreated={({ camera }) => camera.lookAt(FIELD.centerX, PLAY.y + .02, FIELD.centerZ)}
       >
         <color attach="background" args={["#24180f"]} />
         <fog attach="fog" args={["#24180f", 7, 24]} />
@@ -2480,24 +3425,46 @@ export function PinballTable({ onExit, onReady, loadingId, active = true }: {
         <directionalLight position={[1.2, 2.4, 1.2]} intensity={0.8} color="#ffe9c8" castShadow />
 
         <ReadySignal key={loadingId} enabled={physicsReady} onReady={onReady} />
-        <TableCamera mobile={coarse} />
-        <Cabinet score={score} balls={balls} mobile={coarse} />
-        <Pinball
-          key={round}
-          onScore={setScore}
-          onCharge={setCharge}
-          active={active && loadingId === undefined}
-          onPhysicsReady={markPhysicsReady}
-          locked={over}
-          onBallLost={loseBall}
-        />
+        <TableCamera mobile={coarse} royal={phase !== "base"} />
+        <Cabinet score={score} balls={balls} mobile={coarse} exchangeProgress={exchangeProgress}
+          exchanging={phase === "exchange"} upgraded={phase === "royal"} />
+        <PlayfieldExchange
+          leftDeck={<PlayfieldObjects royal half={1} />}
+          rightDeck={<PlayfieldObjects royal half={-1} />}
+          running={phase === "exchange"}
+          seated={phase === "royal"}
+          active={active}
+          progress={exchangeProgress}
+          onFinish={landUpgrade}
+        >
+          <PlayfieldObjects royal={phase === "royal"} />
+          {phase === "royal" && <RoyalCarnival hitTargets={hitTargets} />}
+          <Pinball
+            key={round + ":" + (phase === "royal")}
+            royal={phase === "royal"}
+            startScore={score}
+            onRoyalTarget={lightRoyalTarget}
+            onScore={setScore}
+            onCharge={setCharge}
+            active={active && loadingId === undefined && phase !== "exchange" && !introOpen}
+            onPhysicsReady={markPhysicsReady}
+            locked={over}
+            onBallLost={loseBall}
+          />
+        </PlayfieldExchange>
         {over && <PinballResult score={score} replay={replay} portal={resultLayer} mobile={coarse} />}
 
         {!coarse && <BlurredBarFloor />}
       </Canvas>
 
       <div ref={resultLayer} className="pointer-events-none absolute inset-0 z-[9]" />
+      {introOpen && !over && <PinballIntro onClose={() => setIntroOpen(false)} />}
       <div className="absolute right-3 top-3 z-10 flex gap-2">
+        {preview && (
+          <button type="button" onClick={replay} className="key-pill rounded-full border border-amber-700 bg-black/75 px-4 text-xs text-amber-100">
+            Replay upgrade
+          </button>
+        )}
         <MuteButton />
         <button
           type="button"
@@ -2510,7 +3477,7 @@ export function PinballTable({ onExit, onReady, loadingId, active = true }: {
       </div>
       </div>
 
-      {coarse && !over && (
+      {coarse && !over && !introOpen && (
         <>
           <div className="pointer-events-none absolute inset-x-4 bottom-28 flex items-end justify-between">
             <ThumbKey code="ArrowLeft" label="Left flipper">
