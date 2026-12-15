@@ -17,6 +17,7 @@ import { makeBallTexture, makeGlowTexture, makeOilTexture, makeShadowTexture } f
 import { makeBrickTextures } from './brick-skins';
 import { makeWoodTextures } from './wood';
 import { EndWall } from './EndWall';
+import { BrickIntro } from './BrickIntro';
 
 /**
  * Brick Blitz on a billiard table.
@@ -263,6 +264,8 @@ const OIL_SLOW = 2 / 3;
 
 /** The opening seconds of a run: the ball moves at a third of its pace. */
 const WARM_MS = 3000;
+/** Balls a run is given: one is spent every time the handler misses. */
+const ROUNDS = 5;
 const WARM_SLOW = 1 / 3;
 
 /** The rising plate: the handler's length, half its thickness, two bricks tall. */
@@ -1374,8 +1377,8 @@ function Physics({
 interface BrickBlitzReadout {
   brickCount: number;
   score: number;
-  nextRowIn: number;
-  nextPlan: RowPlan;
+  /** Balls still unspent this run. */
+  rounds: number;
 }
 
 /** What the readout calls each course. The plain weighted row gets no name. */
@@ -1395,8 +1398,7 @@ function paintBrickLcd(
   ctx: CanvasRenderingContext2D,
   brickCount: number,
   score: number,
-  nextRowIn: number,
-  nextPlan: RowPlan,
+  rounds: number,
 ) {
   drawLcdBacklight(ctx, LCD_W, LCD_H);
   ctx.fillStyle = "rgba(43, 31, 11, 0.43)";
@@ -1407,25 +1409,14 @@ function paintBrickLcd(
   ctx.font = "bold 43px monospace";
   ctx.fillText("BRICKS", 64, 90);
   ctx.fillText("SCORE", 64, 177);
-  ctx.fillText("NEXT ROW", 64, 264);
-  ctx.fillText("s", 862, 264);
-
-  const plan = PLAN_LABEL[nextPlan];
-  if (plan) {
-    ctx.save();
-    ctx.font = "bold 30px monospace";
-    ctx.fillStyle = "rgba(43, 31, 11, 0.62)";
-    ctx.textAlign = "right";
-    ctx.fillText(plan, 752, 264);
-    ctx.restore();
-  }
+  ctx.fillText("LIVES", 64, 264);
   drawLcdDigits(ctx, brickCount, 40, 2, 66);
   drawLcdDigits(ctx, score, 127, 6, 66);
-  drawLcdDigits(ctx, nextRowIn, 214, 2, 66, 850);
+  drawLcdDigits(ctx, Math.max(0, rounds), 214, 2, 66);
 }
 
 /** The flat version, at the top of a phone. */
-function BrickBackglass({ brickCount, score, nextRowIn, nextPlan }: BrickBlitzReadout) {
+function BrickBackglass({ brickCount, score, rounds }: BrickBlitzReadout) {
   const ref = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
     const canvas = ref.current;
@@ -1435,12 +1426,12 @@ function BrickBackglass({ brickCount, score, nextRowIn, nextPlan }: BrickBlitzRe
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.scale(canvas.width / LCD_W, canvas.height / LCD_H);
-    paintBrickLcd(ctx, brickCount, score, nextRowIn, nextPlan);
-  }, [brickCount, score, nextRowIn, nextPlan]);
+    paintBrickLcd(ctx, brickCount, score, rounds);
+  }, [brickCount, score, rounds]);
   return <canvas ref={ref} width={LCD_W} height={LCD_H} className="block h-full w-full" aria-hidden="true" />;
 }
 
-function BrickBlitzLcd({ brickCount, score, nextRowIn, nextPlan }: BrickBlitzReadout) {
+function BrickBlitzLcd({ brickCount, score, rounds }: BrickBlitzReadout) {
   const { ctx, texture } = useMemo(() => {
     const canvas = document.createElement("canvas");
     canvas.width = LCD_W;
@@ -1453,9 +1444,9 @@ function BrickBlitzLcd({ brickCount, score, nextRowIn, nextPlan }: BrickBlitzRea
 
   useLayoutEffect(() => {
     if (!ctx) return;
-    paintBrickLcd(ctx, brickCount, score, nextRowIn, nextPlan);
+    paintBrickLcd(ctx, brickCount, score, rounds);
     texture.needsUpdate = true;
-  }, [ctx, texture, brickCount, score, nextRowIn, nextPlan]);
+  }, [ctx, texture, brickCount, score, rounds]);
   useEffect(() => () => texture.dispose(), [texture]);
 
   const width = BED.d + RAIL * 2 - 0.14;
@@ -1640,6 +1631,18 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
   /** Three, two, one, go while the ball eases in. */
   const [count, setCount] = useState("");
   const [runKey, setRunKey] = useState(0);
+  /** Balls left in the run. */
+  const [rounds, setRounds] = useState(ROUNDS);
+  /** The rules card shows every time the player sits down, and the table waits for its X. */
+  const [introOpen, setIntroOpen] = useState(true);
+  useEffect(() => {
+    if (active) setIntroOpen(true);
+  }, [active]);
+  const roundsRef = useRef(ROUNDS);
+  /** The ball re-serve that follows a miss. */
+  const serveTimer = useRef<number | null>(null);
+  /** True from the moment a ball drains until it is served again: one miss is one life. */
+  const waitingServe = useRef(false);
   /** The course of the row that will arrive next, so the readout can warn. */
   const [nextPlan, setNextPlan] = useState<RowPlan>(() => planFor(1));
   const rowSerial = useRef(0);
@@ -1735,7 +1738,14 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
   // The ball eases in: the three seconds after the table is handed over run at a third,
   // and the countdown on the felt is the same three seconds.
   useEffect(() => {
-    if (loading) return;
+    if (loading || introOpen) {
+      setCount("");
+      return;
+    }
+    if (status !== "playing") {
+      setCount("");
+      return;
+    }
     shared.startedAt = performance.now();
     setCount("3");
     let n = 3;
@@ -1745,18 +1755,18 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
       if (n < 0) clearInterval(timer);
     }, 1000);
     return () => clearInterval(timer);
-  }, [loading, runKey]);
+  }, [loading, runKey, status, introOpen]);
 
   // The plate keeps its own beat: a new place every ten seconds, five seconds up.
   useEffect(() => {
-    if (status !== "playing" || loading) return;
+    if (status !== "playing" || loading || introOpen) return;
     const timer = setInterval(() => {
       shared.gate.slot = nextSlot(shared.gate.slot, Math.random);
       shared.gate.startedAt = performance.now();
       brickAudio.cushion(1);
     }, GATE_CYCLE_MS);
     return () => clearInterval(timer);
-  }, [status, loading]);
+  }, [status, loading, introOpen]);
 
   // Advance the wall: a fresh row at the far end, everything else one row closer.
   const spawnRow = useCallback(() => {
@@ -1775,7 +1785,7 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
   }, [commit]);
 
   useEffect(() => {
-    if (status !== "playing" || !ready || loading) return;
+    if (status !== "playing" || !ready || loading || introOpen) return;
     deadline.current = Date.now() + rowIntervalFor(destroyed.current) * 1000;
     const tick = setInterval(() => {
       const left = Math.max(0, deadline.current - Date.now());
@@ -1786,7 +1796,7 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
       }
     }, 200);
     return () => clearInterval(tick);
-  }, [status, ready, loading, spawnRow]);
+  }, [status, ready, loading, spawnRow, introOpen]);
 
   // Drop finished bursts.
   useEffect(() => {
@@ -1799,6 +1809,13 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
   }, [booms.length]);
 
   const restart = useCallback(() => {
+    if (serveTimer.current !== null) {
+      window.clearTimeout(serveTimer.current);
+      serveTimer.current = null;
+    }
+    roundsRef.current = ROUNDS;
+    setRounds(ROUNDS);
+    waitingServe.current = false;
     nextId = 1;
     const ball = shared.ballBody;
     if (ball) {
@@ -1823,9 +1840,28 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
 
   /** The handler did not catch it: the ball is gone and the run with it. */
   const drained = useCallback(() => {
-    if (statusRef.current !== "playing") return;
+    if (statusRef.current !== "playing" || roundsRef.current <= 0 || waitingServe.current) return;
+    waitingServe.current = true;
     brickAudio.lose();
-    setStatus("lost");
+    const left = roundsRef.current - 1;
+    roundsRef.current = left;
+    setRounds(left);
+    if (left <= 0) {
+      setStatus("lost");
+      return;
+    }
+    // half a second later the ball is served again and the countdown starts over
+    if (serveTimer.current !== null) window.clearTimeout(serveTimer.current);
+    serveTimer.current = window.setTimeout(() => {
+      serveTimer.current = null;
+      waitingServe.current = false;
+      const ball = shared.ballBody;
+      if (ball) {
+        ball.setTranslation({ x: 0.42, y: FELT_TOP + BALL_R, z: 0.3 }, true);
+        ball.setLinvel({ x: -BALL_SPEED, y: 0, z: -0.4 }, true);
+      }
+      setRunKey((n) => n + 1);
+    }, 500);
   }, []);
 
   return (
@@ -1833,7 +1869,7 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
       <div className="absolute inset-0 flex flex-col">
       {coarse && (
         <div className="relative h-[14dvh] w-full shrink-0">
-          <BrickBackglass brickCount={bricks.length} score={score} nextRowIn={nextRowIn} nextPlan={nextPlan} />
+          <BrickBackglass brickCount={bricks.length} score={score} rounds={rounds} />
         </div>
       )}
       <div className="relative min-h-0 flex-1">
@@ -1886,7 +1922,7 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
         <directionalLight position={[1.3, 2.6, 1.4]} intensity={0.85} color="#ffe9c8" castShadow />
 
         <BedCamera mobile={coarse} />
-        <Table brickCount={bricks.length} score={score} nextRowIn={nextRowIn} nextPlan={nextPlan} mobile={coarse} />
+        <Table brickCount={bricks.length} score={score} rounds={rounds} mobile={coarse} />
   
         <IronGate />
 
@@ -1903,7 +1939,7 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
           onHit={hit}
           onReady={tableReady}
           onDrained={drained}
-          frozen={loading || status !== "playing"}
+        frozen={loading || status !== "playing" || introOpen}
         />
 
         <ReadySignal enabled={ready} onReady={onReady} />
@@ -1932,7 +1968,7 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
       ) : (
         <div className="pointer-events-none absolute inset-x-0 bottom-0 flex p-4 sm:p-6">
           <p className="mx-auto rounded-sm bg-black/55 px-3 py-1 text-center font-display text-[9px] uppercase tracking-[0.16em] text-zinc-400">
-            mouse slides the handler · a missed ball ends the run
+            mouse slides the handler · a missed ball costs one of five
           </p>
         </div>
       )}
@@ -1951,7 +1987,8 @@ export function BrickBlitz({ onExit, onReady, loading = false, active = true }: 
         </div>
       ) : null}
 
-      {status !== "playing" ? <EndWall won={status === "won"} onRestart={restart} /> : null}
+      {status !== "playing" ? <EndWall won={status === "won"} score={score} onRestart={restart} /> : null}
+      {introOpen && status === "playing" ? <BrickIntro onClose={() => setIntroOpen(false)} /> : null}
     </div>
   );
 }

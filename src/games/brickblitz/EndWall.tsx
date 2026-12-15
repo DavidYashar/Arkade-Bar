@@ -11,7 +11,7 @@ const BRICKS_PER_ROW = 11;
  * reads as part of the table rather than a dialog laid over it. The glass is the
  * only glass on the screen, which is what makes it the thing to press.
  */
-export function EndWall({ won, onRestart }: { won: boolean; onRestart: () => void }) {
+export function EndWall({ won, score, onRestart }: { won: boolean; score: number; onRestart: () => void }) {
   const panel = useRef<HTMLDivElement>(null);
 
   // Keyboard players land inside the panel. Focus goes to the wall itself, so
@@ -77,6 +77,9 @@ export function EndWall({ won, onRestart }: { won: boolean; onRestart: () => voi
             <h2 className="endwall-iron" id="endwall-title">
               {won ? 'You win' : 'You lose'}
             </h2>
+            <p className="endwall-score">
+              Score <strong>{score.toLocaleString()}</strong>
+            </p>
             <button type="button" className="endwall-glass" onClick={onRestart}>
               Play again
             </button>

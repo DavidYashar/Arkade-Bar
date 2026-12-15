@@ -69,7 +69,7 @@ export class BrickAudio {
 
   /**
    * Build the context once. Safe before any gesture: it starts suspended, and
-   * decoding recordings into a suspended context works, which is the point â€” the
+   * decoding recordings into a suspended context works, which is the point — the
    * hits are ready before the first shot instead of a few seconds after it.
    */
   private ensure(): AudioContext | null {
@@ -213,7 +213,8 @@ export class BrickAudio {
     source.playbackRate.value = 0.96 + Math.random() * 0.08;
 
     const envelope = ctx.createGain();
-    const length = this.sampleSeconds;
+    // the stone debris sample is used as delivered: its first second, from the top
+    const length = kind === "stone" ? 1 : this.sampleSeconds;
     const level = gain * meta.gain;
     envelope.gain.setValueAtTime(0, at);
     envelope.gain.linearRampToValueAtTime(level, at + 0.004);
@@ -221,8 +222,8 @@ export class BrickAudio {
 
     source.connect(envelope);
     envelope.connect(this.master!);
-    // Start at the hit, not at the start of the file.
-    source.start(at, meta.onset);
+    // Start at the hit, not at the start of the file — the stone debris plays from 0.
+    source.start(at, kind === "stone" ? 0 : meta.onset);
     source.stop(at + length + 0.02);
     return true;
   }
