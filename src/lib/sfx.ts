@@ -1,161 +1,144 @@
 /**
- * Sound effects, ported from the Bankroll blackjack.
+ * Sound effects for the parlour table.
  *
- * One AudioContext for the app, created on the first real gesture because browsers
- * refuse to start audio without one. Samples are fetched early and decoded once, then
- * replayed from memory.
+ * Played as plain <audio> elements rather than through a Web Audio graph. The pinball
+ * cabinet does the same and it is the reason its sound always works: an AudioContext can
+ * stay suspended for the whole visit if the browser decides the page has not had a real
+ * gesture yet, while a media element is allowed to start the moment the first click
+ * happens — and it is the same engine that plays the jukebox.
  */
 
 const STORAGE_KEY = 'arkade-bar:muted';
 
-let context: AudioContext | null = null;
-let master: GainNode | null = null;
-
-const buffers = new Map<string, AudioBuffer>();
-/** How much silence each sample opens with, so playback can skip it. */
-const leads = new Map<string, number>();
-const loading = new Map<string, Promise<AudioBuffer | null>>();
-const files = new Map<string, Promise<ArrayBuffer | null>>();
-
 const SAMPLES: Record<string, string> = {
+  slide: '/sound/card-slide.mp3',
+  pawn: '/sound/pawn-move.mp3',
   deal: '/sound/deal.mp3',
   place: '/sound/place.mp3',
   tap: '/sound/tap.mp3',
 };
 
+const elements = new Map<string, HTMLAudioElement>();
+/** Elements waiting to be reused, so a fast run of sounds does not cut each other off. */
+const spare = new Map<string, HTMLAudioElement[]>();
+
 export function isMuted(): boolean {
   if (typeof window === 'undefined') return false;
-  return window.localStorage.getItem(STORAGE_KEY) === '1';
+  try {
+    return window.localStorage.getItem(STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
 }
 
 export function setMuted(muted: boolean): void {
   if (typeof window === 'undefined') return;
-  window.localStorage.setItem(STORAGE_KEY, muted ? '1' : '0');
-  if (master && context) master.gain.setTargetAtTime(muted ? 0 : 1, context.currentTime, 0.01);
-}
-
-function ensureContext(): AudioContext | null {
-  if (typeof window === 'undefined') return null;
-  if (!context) {
-    const Ctor =
-      window.AudioContext ??
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!Ctor) return null;
-    context = new Ctor();
-    master = context.createGain();
-    master.gain.value = isMuted() ? 0 : 1;
-    master.connect(context.destination);
+  try {
+    window.localStorage.setItem(STORAGE_KEY, muted ? '1' : '0');
+  } catch {
+    // a private window can refuse storage; the switch still works for this visit
   }
-  return context;
 }
 
-function prefetch(name: string): Promise<ArrayBuffer | null> {
-  const cached = files.get(name);
-  if (cached) return cached;
-  const url = SAMPLES[name] ?? '';
-  const promise = fetch(url)
-    .then((response) => (response.ok ? response.arrayBuffer() : null))
-    .catch(() => null);
-  files.set(name, promise);
-  return promise;
-}
+function elementFor(name: string): HTMLAudioElement | null {
+  if (typeof Audio === 'undefined') return null;
+  const url = SAMPLES[name];
+  if (!url) return null;
 
-/** Seconds of near-silence at the head of a sample. The recordings open with ~50 ms
- * of room tone, and starting at zero puts that gap between the tap and the sound. */
-function leadingSilence(buffer: AudioBuffer): number {
-  const data = buffer.getChannelData(0);
-  for (let i = 0; i < data.length; i += 1) {
-    const value = data[i];
-    if (value !== undefined && Math.abs(value) > 0.01) return i / buffer.sampleRate;
+  let element = elements.get(name);
+  if (!element) {
+    element = new Audio(url);
+    element.preload = 'auto';
+    elements.set(name, element);
   }
-  return 0;
+  return element;
 }
 
-function load(name: string): Promise<AudioBuffer | null> {
-  const cached = buffers.get(name);
-  if (cached) return Promise.resolve(cached);
-  const inFlight = loading.get(name);
-  if (inFlight) return inFlight;
-
-  const ctx = ensureContext();
-  if (!ctx) return Promise.resolve(null);
-
-  const promise = prefetch(name)
-    .then((data) => (data ? ctx.decodeAudioData(data) : null))
-    .then((buffer) => {
-      if (buffer) {
-        buffers.set(name, buffer);
-        leads.set(name, leadingSilence(buffer));
-      }
-      loading.delete(name);
-      return buffer;
-    })
-    .catch(() => {
-      loading.delete(name);
-      return null;
-    });
-
-  loading.set(name, promise);
-  return promise;
-}
-
-/** Call from a real click or tap. Safe to call repeatedly. */
+/** Browsers allow audio after a gesture; warming the elements costs nothing. */
+let primed: Set<string> | null = null;
 export function unlockSfx(): void {
-  const ctx = ensureContext();
-  if (!ctx) return;
-  if (ctx.state === 'suspended') void ctx.resume();
-  for (const name of Object.keys(SAMPLES)) void load(name);
-}
-
-/**
- * Everything a click needs before it can sound: the context running and every
- * sample decoded. Await it before an animation that has a sound on its first frame,
- * or the picture starts before the audio can.
- */
-export async function prepareSfx(): Promise<void> {
-  const ctx = ensureContext();
-  if (!ctx) return;
-  if (ctx.state === 'suspended') {
+  primed ??= new Set();
+  for (const name of Object.keys(SAMPLES)) {
+    const element = elementFor(name);
+    if (!element || primed.has(name)) continue;
+    primed.add(name);
+    // A muted play forces the browser to fetch and decode the sample straight away, so
+    // the first real card does not arrive silent and late while the file loads.
     try {
-      await ctx.resume();
+      element.muted = true;
+      element.currentTime = 0;
+      const started = element.play();
+      const done = () => {
+        element.pause();
+        element.currentTime = 0;
+        element.muted = false;
+      };
+      if (started && typeof started.then === 'function') {
+        started.then(done).catch(() => {
+          element.muted = false;
+          primed?.delete(name);
+        });
+      } else {
+        done();
+      }
     } catch {
-      // no gesture yet; the caller's click will provide one
+      primed.delete(name);
     }
   }
-  await Promise.all(Object.keys(SAMPLES).map((name) => load(name)));
 }
 
-export function play(name: 'deal' | 'place' | 'tap', gain = 1): void {
-  if (isMuted()) return;
-  const ctx = ensureContext();
-  if (!ctx || !master) return;
+/** Everything is local and small: resolving means the files are requested. */
+export async function prepareSfx(): Promise<void> {
+  unlockSfx();
+}
 
-  const start = () => {
-    void load(name).then((buffer) => {
-      if (!buffer || !ctx || !master) return;
-      const source = ctx.createBufferSource();
-      source.buffer = buffer;
-      const level = ctx.createGain();
-      level.gain.value = gain;
-      source.connect(level);
-      level.connect(master);
-      source.start(0, leads.get(name) ?? 0);
-    });
+export function play(name: 'slide' | 'pawn' | 'deal' | 'place' | 'tap', gain = 1): void {
+  if (isMuted()) return;
+  if (typeof window === 'undefined') return;
+
+  const base = elementFor(name);
+  if (!base) return;
+
+  // Use the loaded element itself when nothing is waiting: a clone starts empty and has
+  // to fetch and decode the file again, which is what delayed the very first card.
+  const voice = spare.get(name)?.pop() ?? base;
+  voice.volume = Math.max(0, Math.min(1, gain));
+  voice.currentTime = 0;
+
+  const keep = () => {
+    const pool = spare.get(name) ?? [];
+    if (pool.length < 4 && !pool.includes(voice)) pool.push(voice);
+    spare.set(name, pool);
   };
 
-  if (ctx.state === 'running') start();
-  else void ctx.resume().then(start).catch(() => {});
+  try {
+    const started = voice.play();
+    if (started && typeof started.then === 'function') {
+      started.then(keep).catch(() => {
+        // the browser refused before a gesture; the next click will allow it
+        keep();
+      });
+    } else {
+      keep();
+    }
+  } catch {
+    keep();
+  }
 }
 
 if (typeof window !== 'undefined') {
-  for (const name of Object.keys(SAMPLES)) prefetch(name);
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible') return;
-    const ctx = context;
-    if (ctx && ctx.state !== 'running') void ctx.resume().catch(() => {});
+  // a tiny probe so the sound can be checked from the console: __audio()
+  (window as unknown as { __audio?: () => unknown }).__audio = () => ({
+    muted: isMuted(),
+    loaded: [...elements.keys()],
+    queued: [...spare.keys()].map((name) => `${name}:${spare.get(name)!.length}`),
   });
+  // warm the samples after the page has settled
+  window.setTimeout(() => unlockSfx(), 400);
 }
 
+export const playSlide = (gain = 0.7) => play('slide', gain);
+export const playPawn = (gain = 0.7) => play('pawn', gain);
 export const playDeal = (gain = 0.7) => play('deal', gain);
 export const playPlace = (gain = 0.6) => play('place', gain);
 export const playTap = (gain = 0.5) => play('tap', gain);

@@ -1,200 +1,264 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+
 import {
-  V0,
-  dealerTurn,
-  drawPlayer,
-  handScript,
-  isNatural,
-  outcomeOf,
-  type DealtHand,
+  dealerShouldHit,
+  isBust,
+  makeShoe,
+  seededRandom,
+  settle,
+  totalOf,
+  type Card,
   type Outcome,
-} from './round';
-import { readHand, type Action, type Rank } from './strategy';
-import { playPlace } from '@/lib/sfx';
-import { DEAL_S, playerDelay } from './Blackjack3D';
-import { pointsFor, type HandScore } from './score';
+} from './shoe';
 
-export type Phase = 'idle' | 'deciding' | 'dealer' | 'verdict' | 'summary';
+/**
+ * One hand of the new blackjack, as a small state machine.
+ *
+ * Both sides start with one card, face up. On a hit the player takes a card, and then the
+ * dealer decides for itself whether it wants one — its own mind, not a script. The hand
+ * ends when both have stood, or when one of them busts.
+ *
+ * The outside API is unchanged so the table and the pawn race keep working: `state`,
+ * `answer`, `advance`, `stopClock`, `burnt`, `start` and `leave`.
+ */
 
-const VERDICT_MS = 2800;
-const REVEAL_HOLE_MS = 520;
-const DEALER_DRAW_MS = 620;
+export type Phase = 'idle' | 'deciding' | 'verdict';
+
+export type Outcome2 = Outcome;
 
 export type BlackjackState = {
   phase: Phase;
+  /** How many hands have been played in this game. */
   index: number;
-  hands: number;
-  player: readonly Rank[];
-  dealer: readonly Rank[];
-  holeHidden: boolean;
+  player: Card[];
+  dealer: Card[];
+  /** Seconds left in the minute that covers the decision and the pawn move. */
   remaining: number;
-  /** The hand just settled, or null while it is being played. */
   outcome: Outcome | null;
-  /** One entry per hand played so far. */
-  results: readonly (HandScore | null)[];
-  seed: string;
+  /** Kept for the table's layout: there is no hole card any more. */
+  holeHidden: boolean;
+  /** The dealer's own last decision, for the table to narrate. */
+  dealerActed: boolean;
+  /** The dealer's newest card starts half a second after the player's. */
+  waitDealer: boolean;
 };
+
+const SECONDS = 30;
+/** How long a card spends in the air, so its landing sound lands with it. */
+const DEAL_FLIGHT_MS = 320;
+/** The pause before a result is written on the felt, the same for win, lose and draw. */
+/** Result text, pawn move and next hand each wait this long after the last event. */
+const BEAT_MS = 500;
+/** How long after the last card lands the result is written on the felt. */
+const RESULT_AFTER_LAND_MS = 160;
 
 const empty: BlackjackState = {
   phase: 'idle',
   index: 0,
-  hands: V0.hands,
   player: [],
   dealer: [],
-  holeHidden: true,
-  remaining: V0.secondsPerHand,
+  remaining: SECONDS,
   outcome: null,
-  results: [],
-  seed: '',
+  holeHidden: false,
+  dealerActed: false,
+  waitDealer: false,
 };
 
-export function useBlackjack(paused = false) {
+export function useBlackjack(paused = false, holdAfterVerdict = false) {
   const [state, setState] = useState<BlackjackState>(empty);
-  const seed = useRef('');
-  const script = useRef<DealtHand[]>([]);
+  const shoe = useRef<Card[]>([]);
+  const random = useRef(Math.random);
+  const hold = useRef(holdAfterVerdict);
+  hold.current = holdAfterVerdict;
+  const waiting = useRef(false);
+  const advanceRequested = useRef(false);
+  const burnt = useRef(false);
+  const [burntHand, setBurntHand] = useState(false);
+  const phaseRef = useRef<Phase>('idle');
+  phaseRef.current = state.phase;
+  const handStarted = useRef<{ index: number; at: number } | null>(null);
   const timers = useRef<number[]>([]);
+  /** When the last card lands, so the result waits for the picture, not for a fixed beat. */
+  const lastLandAt = useRef(0);
+  /** The player has stood: the dealer plays out from here. */
+  const stood = useRef(false);
 
   const clearTimers = useCallback(() => {
     timers.current.forEach((id) => window.clearTimeout(id));
     timers.current = [];
   }, []);
-
   useEffect(() => () => clearTimers(), [clearTimers]);
 
-  const handState = useCallback(
-    (index: number, results: readonly (HandScore | null)[]): BlackjackState => {
-      const hand = script.current[index]!;
-      return {
-        ...empty,
-        phase: 'deciding',
-        index,
-        hands: script.current.length,
-        player: hand.cards,
-        dealer: [hand.dealerUp],
-        holeHidden: true,
-        remaining: V0.secondsPerHand,
-        results,
-        seed: seed.current,
-      };
-    },
-    [],
-  );
+  const draw = useCallback((): Card => {
+    if (shoe.current.length === 0) shoe.current = makeShoe(random.current);
+    return shoe.current.pop()!;
+  }, []);
 
-  /** The dealer turns its hole card, draws while under 17, then the hand is settled. */
-  const dealerPlays = useCallback(
-    (index: number, cards: Rank[], startDelayMs = REVEAL_HOLE_MS) => {
-      const deal = script.current[index];
-      if (!deal) return;
-      const total = readHand(cards).total;
-      const busted = total > 21;
-      const dealer = dealerTurn(seed.current, index, deal, busted);
-      const all = dealer.cards;
+  /** Deal one card each, face up, and open the minute. */
+  const deal = useCallback((index: number): BlackjackState => {
+    if (shoe.current.length < 20) shoe.current = makeShoe(random.current);
+    stood.current = false;
+    burnt.current = false;
+    setBurntHand(false);
+    // the opening pair: the player's card at once, the dealer's half a second behind
+    lastLandAt.current = performance.now() + 500 + 320;
+    return {
+      ...empty,
+      phase: 'deciding',
+      index,
+      player: [draw()],
+      dealer: [draw()],
+      // the opening pair: the player's card at once, the dealer's half a second behind
+      waitDealer: true,
+      remaining: SECONDS,
+    };
+  }, [draw]);
 
-      setState((s) => ({
-        ...s,
-        phase: 'dealer',
-        player: cards,
-        dealer: [all[0]!],
-        holeHidden: true,
-        outcome: null,
-        remaining: 0,
-      }));
+  const finish = useCallback((player: Card[], dealer: Card[]) => {
+    const outcome = settle(player, dealer);
+    // the words appear just after the last card lands, so the result follows the picture
+    const wait = Math.max(60, lastLandAt.current + RESULT_AFTER_LAND_MS - performance.now());
+    const id = window.setTimeout(() => {
+      setState((s) => ({ ...s, phase: 'verdict', player, dealer, outcome, dealerActed: false }));
+    }, wait);
+    timers.current.push(id);
+  }, []);
 
-      const step = (i: number) => {
-        if (i >= all.length) {
-          const outcome: Outcome = busted ? 'lose' : outcomeOf(cards, total, busted, dealer);
-          const dealerBust = readHand(all).total > 21;
-          setState((s) => {
-            const results = [...s.results];
-            results[index] = { outcome, points: pointsFor(outcome, dealerBust) };
-            return { ...s, phase: 'verdict', dealer: all, holeHidden: false, outcome, results };
-          });
-          const id = window.setTimeout(() => {
-            setState((s) =>
-              index + 1 >= script.current.length
-                ? { ...s, phase: 'summary' }
-                : handState(index + 1, s.results),
-            );
-          }, VERDICT_MS);
-          timers.current.push(id);
-          return;
-        }
-        if (i === 1) playPlace(0.6);
-        setState((s) => ({
-          ...s,
-          dealer: all.slice(0, i + 1),
-          holeHidden: i < 1 ? s.holeHidden : false,
-        }));
-        const id = window.setTimeout(() => step(i + 1), i === 1 ? REVEAL_HOLE_MS : DEALER_DRAW_MS);
-        timers.current.push(id);
-      };
-
-      const id = window.setTimeout(() => step(1), startDelayMs);
-      timers.current.push(id);
-    },
-    [handState],
-  );
-
-  const resolve = useCallback(
-    (action: Action) => {
-      const index = state.index;
-      const hand = script.current[index];
-      if (!hand || state.phase !== 'deciding') return;
-
-      if (action === 'hit') {
-        const cards = [...state.player, drawPlayer(seed.current, index, state.player.length)];
-        if (readHand(cards).total > 21) {
-          // the dealer turns once the busting card has landed
-          const landedMs = (playerDelay(cards.length - 1) + DEAL_S) * 1000 + 25;
-          dealerPlays(index, cards, landedMs);
-        } else {
-          setState((s) => ({ ...s, player: cards }));
-        }
+  /**
+   * The dealer playing alone, after the player has stood: one card every half second,
+   * the first one at once. The question "do I want another?" is asked again before each
+   * card, so it can stop as soon as its mind changes.
+   */
+  const letDealerPlay = useCallback((player: Card[], dealer: Card[]) => {
+    const step = (hand: Card[], drawn: number) => {
+      if (drawn >= 10 || !dealerShouldHit(hand, player, shoe.current)) {
+        finish(player, hand);
         return;
       }
+      const next = [...hand, draw()];
+      lastLandAt.current = performance.now() + 320;
+      // the dealer is playing alone: each card starts as it is drawn
+      setState((s) => ({ ...s, dealer: next, waitDealer: false }));
+      const id = window.setTimeout(() => step(next, drawn + 1), 500);
+      timers.current.push(id);
+    };
+    step(dealer, 0);
+  }, [draw, finish]);
+  const answer = useCallback((action: 'hit' | 'stand' | 'double') => {
+    if (state.phase !== 'deciding') return;
+    if (action === 'hit') {
+      const player = [...state.player, draw()];
+      // the dealer decides for itself, on the same turn
+      let dealer = [...state.dealer];
+      if (dealerShouldHit(dealer, player, shoe.current)) {
+        dealer = [...dealer, draw()];
+        // the dealer's card starts half a second behind yours, then flies
+        lastLandAt.current = performance.now() + 500 + 320;
+      } else {
+        lastLandAt.current = performance.now() + 320;
+      }
+      setState((s) => ({
+        ...s,
+        player,
+        dealer,
+        dealerActed: dealer.length > state.dealer.length,
+        // a card drawn on the hit comes half a second after the player's
+        waitDealer: dealer.length > state.dealer.length,
+      }));
 
-      const cards: Rank[] =
-        action === 'double'
-          ? [...state.player, drawPlayer(seed.current, index, 1)]
-          : [...state.player];
-      dealerPlays(index, cards);
-    },
-    [state.index, state.phase, state.player, dealerPlays],
-  );
+      if (isBust(player)) {
+        const id = window.setTimeout(() => finish(player, dealer), 520);
+        timers.current.push(id);
+        return;
+      }
+      if (isBust(dealer)) {
+        const id = window.setTimeout(() => finish(player, dealer), 520);
+        timers.current.push(id);
+      }
+      return;
+    }
+
+    // stand: the dealer finishes its own hand from here
+    stood.current = true;
+    const id = window.setTimeout(() => letDealerPlay(state.player, state.dealer), 380);
+    timers.current.push(id);
+  }, [draw, finish, letDealerPlay, state.dealer, state.phase, state.player]);
 
   const start = useCallback(() => {
     clearTimers();
-    const stamp = `${Date.now()}`;
-    seed.current = stamp;
-    script.current = handScript(stamp, V0);
-    setState(handState(0, []));
-  }, [handState, clearTimers]);
+    waiting.current = false;
+    advanceRequested.current = false;
+    burnt.current = false;
+    setBurntHand(false);
+    handStarted.current = null;
+    random.current = seededRandom(Date.now());
+    shoe.current = makeShoe(random.current);
+    setState(deal(0));
+  }, [clearTimers, deal]);
 
   const leave = useCallback(() => {
     clearTimers();
     setState(empty);
   }, [clearTimers]);
 
-  // the clock runs while a decision is open; when it runs out the hand stands
+  /** Called once the board has taken its move: deal the next hand. */
+  const advance = useCallback(() => {
+    if (!waiting.current) {
+      advanceRequested.current = true;
+      return;
+    }
+    waiting.current = false;
+    setState((s) => deal(s.index + 1));
+  }, [deal]);
+
+  /** Called when the board is finished, so the clock settles at zero for the hand. */
+  const stopClock = useCallback(() => {
+    setState((s) => ({ ...s, remaining: 0 }));
+  }, []);
+
+  /** The minute covers the decision and the pawn move it earns. */
   useEffect(() => {
-    if (paused || state.phase !== 'deciding') return;
-    const started = performance.now();
+    if (paused) return;
+    if (!handStarted.current || handStarted.current.index !== state.index) {
+      handStarted.current = { index: state.index, at: performance.now() };
+    }
+    const startedAt = handStarted.current.at;
     const id = window.setInterval(() => {
-      const left = Math.max(0, V0.secondsPerHand - (performance.now() - started) / 1000);
-      setState((s) => (s.phase === 'deciding' ? { ...s, remaining: left } : s));
-      if (left <= 0) {
-        window.clearInterval(id);
-        resolve('stand');
-      }
+      const left = Math.max(0, SECONDS - (performance.now() - startedAt) / 1000);
+      setState((s) => ({ ...s, remaining: left }));
+      if (left > 0) return;
+      window.clearInterval(id);
+      burnt.current = true;
+      setBurntHand(true);
+      if (phaseRef.current === 'deciding') answer('stand');
     }, 100);
     return () => window.clearInterval(id);
-  }, [paused, state.phase, state.index, resolve]);
+  }, [paused, state.index, answer]);
+
+  // the hand is held open until the table has taken its move, then the next one deals
+  useEffect(() => {
+    if (state.phase !== 'verdict') return;
+    if (waiting.current) return;
+    if (!hold.current && !advanceRequested.current) return;
+    if (hold.current && !advanceRequested.current) {
+      waiting.current = true;
+      return;
+    }
+    if (advanceRequested.current) {
+      advanceRequested.current = false;
+      waiting.current = false;
+      setState((s) => deal(s.index + 1));
+    }
+  }, [deal, state.phase]);
 
   return {
     state,
     start,
     leave,
-    answer: resolve,
-    isNaturalHole: state.dealer.length === 1 && isNatural(state.player),
+    answer,
+    advance,
+    stopClock,
+    burnt: burntHand,
+    isNaturalHole: false,
   };
 }

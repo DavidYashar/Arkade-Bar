@@ -122,6 +122,20 @@ function blackjackTubes(): Tube[] {
       color: '#51dbff', core: '#d8faff', unlit: '#274453',
       path: new Path2D('M250 139L266 119L279 143L260 164Z M82 180H62 M89 199L73 208 M525 121H546 M520 102L537 93'),
     },
+    {
+      color: '#ff9c43', core: '#fff0cc', unlit: '#594031',
+      path: new Path2D(
+        'M294 210A30 12 0 1 0 234 210A30 12 0 1 0 294 210Z ' +
+        'M234 210V220A30 12 0 0 0 294 220V210',
+      ),
+    },
+    {
+      color: '#e0c5ff', core: '#fff4ff', unlit: '#494050',
+      path: new Path2D(
+        'M330 254A32 13 0 1 0 266 254A32 13 0 1 0 330 254Z ' +
+        'M266 254V265A32 13 0 0 0 330 265V254',
+      ),
+    },
   ];
 }
 

@@ -332,6 +332,23 @@ body {
   filter: drop-shadow(0 2px 0 rgb(0 0 0 / 0.6)) drop-shadow(0 0 2px rgb(0 0 0 / 0.5));
 }
 
+.endwall-score {
+  margin: 6px 0 0;
+  font-family: ui-monospace, 'Cascadia Mono', 'Consolas', monospace;
+  font-size: clamp(15px, 2.6vw, 20px);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #cbd5d9;
+  text-shadow: 0 2px 0 rgb(0 0 0 / 0.55);
+}
+
+.endwall-score strong {
+  margin-left: 6px;
+  font-size: 1.25em;
+  color: #f3f7f8;
+  font-variant-numeric: tabular-nums;
+}
+
 /* The one piece of glass on this screen: the way back into the game. */
 .endwall-glass {
   position: relative;

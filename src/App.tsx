@@ -1,10 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { BarScene, type Look } from './arcade/BarScene';
-import { BRICK_BLITZ_AT, JUKEBOX_AT, NARROWS_AT, NARROWS_REACH, PINBALL_AT } from './arcade/colliders';
+import { BLACKJACK_AT, BRICK_BLITZ_AT, JUKEBOX_AT, NARROWS_AT, NARROWS_REACH, PINBALL_AT } from './arcade/colliders';
 import { VIEWS, type View } from './arcade/views';
 import { ArcadeLoader } from './arcade/ArcadeLoader';
 import { useBlackjack } from './games/blackjack/useBlackjack';
+import { useChess } from './games/pawn-blackjack/useChess';
 import { GameOverlay } from './games/blackjack/GameOverlay';
+import { MatchScroll } from './games/blackjack/MatchScroll';
 import { useJukebox } from './games/jukebox/useJukebox';
 import { JUKEBOX_TRACKS } from './games/jukebox/tracks';
 import { prepareSfx, setMuted as setBarMuted, unlockSfx } from './lib/sfx';
@@ -89,7 +91,9 @@ export function App() {
   });
   const loaderId = loader?.id;
   const loading = loader !== null;
-  const blackjack = useBlackjack(loading);
+  const blackjack = useBlackjack(loading, true);
+  const chess = useChess();
+  const [awardedIndex, setAwardedIndex] = useState(-1);
   const [sceneStarted, setSceneStarted] = useState(false);
 
   /** A deal waiting for the seated table, and then for the loading screen to lift. */
@@ -100,6 +104,8 @@ export function App() {
   seatedRef.current = seated;
   const dealBeat = useRef<number | null>(null);
   const [seatedVisibleKey, setSeatedVisibleKey] = useState(0);
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const [resultDismissed, setResultDismissed] = useState(false);
 
   useEffect(() => {
     // Paint the loading screen before mounting the canvases on startup.
@@ -139,9 +145,13 @@ export function App() {
     beginLoading('Entering Blackjack');
     unlockSfx();
     void prepareSfx();
+    // sitting down always starts from the beginning, however the last visit ended
+    chess.reset();
+    setAwardedIndex(-1);
+    setResultDismissed(false);
     dealAfterLoad.current = true;
     setSeated(true);
-  }, [beginLoading]);
+  }, [beginLoading, chess]);
 
   /** The seated table is on screen: the loading line can go. */
   const seatReady = useCallback(() => finishLoading(), [finishLoading]);
@@ -153,11 +163,18 @@ export function App() {
   const seatedVisible = useCallback(() => {
     if (!dealAfterLoad.current) return;
     dealAfterLoad.current = false;
+    setRulesOpen(true);
+  }, []);
+
+  const closeRules = useCallback(() => {
+    setRulesOpen(false);
     if (dealBeat.current) window.clearTimeout(dealBeat.current);
     dealBeat.current = window.setTimeout(() => {
       dealBeat.current = null;
       if (!seatedRef.current) return;
-      void prepareSfx().then(() => startDeal.current());
+      void prepareSfx().then(() => {
+        if (seatedRef.current) startDeal.current();
+      });
     }, DEAL_BEAT_MS);
   }, []);
 
@@ -178,11 +195,62 @@ export function App() {
     if (!import.meta.env.DEV) return;
     document.body.dataset.loading = loader?.text ?? '';
     document.body.dataset.bj = blackjack.state.phase;
-  }, [loader, blackjack.state.phase]);
+    document.body.dataset.outcome = blackjack.state.outcome ?? '';
+    document.body.dataset.turn = chess.turn ? `${chess.turn.side}${chess.turn.left}` : '';
+    document.body.dataset.burnt = String(blackjack.burnt);
+    document.body.dataset.awarded = String(awardedIndex);
+  }, [loader, blackjack.state.phase, blackjack.state.outcome, blackjack.burnt, awardedIndex, chess.turn]);
+
+  // Each hand awards one pawn move, keyed by hand index so a re-render cannot award twice.
+  useEffect(() => {
+    const { phase, index, outcome } = blackjack.state;
+    if (phase !== 'verdict' || index === awardedIndex) return;
+    setAwardedIndex(index);
+    chess.award(blackjack.burnt ? null : outcome);
+  }, [blackjack.state.phase, blackjack.state.index, blackjack.state.outcome, blackjack.burnt, awardedIndex, chess.award]);
+
+  // The dealer takes its move half a second after the result is on the felt.
+  useEffect(() => {
+    if (chess.winner || chess.turn?.side !== 'W') return;
+    const timer = window.setTimeout(() => chess.dealerStep(), 500);
+    return () => window.clearTimeout(timer);
+  }, [chess.turn, chess.winner, chess.dealerStep]);
+
+  // Out of time while owing a move: the turn is dropped rather than played for you.
+  useEffect(() => {
+    if (!blackjack.burnt) return;
+    chess.discardTurn();
+  }, [blackjack.burnt, chess.discardTurn]);
+
+  // The next hand waits: the player may still owe a pawn move. Half a second after the
+  // board settles (or the result, when no move is due) the cards are dealt again.
+  useEffect(() => {
+    const { phase, index } = blackjack.state;
+    if (phase !== 'verdict' || index !== awardedIndex) return;
+    if (chess.turn) return;
+    blackjack.stopClock();
+    if (chess.winner) return;
+    const timer = window.setTimeout(() => blackjack.advance(), 500);
+    return () => window.clearTimeout(timer);
+  }, [blackjack.state.phase, blackjack.state.index, awardedIndex, chess.turn, chess.winner, blackjack.advance, blackjack.stopClock]);
 
   // The game sound switch also silences the bar's own samples. The music is never
   // touched by it.
   useEffect(() => onGameMute((mutedNow) => setBarMuted(mutedNow)), []);
+
+  /**
+   * The browser will not start audio without a gesture, and suspends it again whenever the
+   * tab goes quiet. Every tap re-opens it: unlockSfx is cheap when already running.
+   */
+  useEffect(() => {
+    const unlock = () => unlockSfx();
+    window.addEventListener('pointerdown', unlock);
+    window.addEventListener('keydown', unlock);
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
 
   // dev handle so a seat can be taken without walking there
   useEffect(() => {
@@ -208,21 +276,26 @@ export function App() {
   const exitBlackjack = useCallback(() => {
     beginLoading('Standing up from Blackjack', true);
     dealAfterLoad.current = false;
+    setRulesOpen(false);
+    setResultDismissed(false);
     if (dealBeat.current) {
       window.clearTimeout(dealBeat.current);
       dealBeat.current = null;
     }
     blackjack.leave();
+    // leaving ends the game: the board is cleared and the next visit starts over
+    chess.reset();
+    setAwardedIndex(-1);
     setSeated(false);
     const table = { ...VIEWS.find((entry) => entry.id === 'table')! };
-    const beside = { ...table, position: [2.35, 1.68, 3.55] as [number, number, number], target: [0, 0.95, 2.0] as [number, number, number], fov: 44 };
+    const beside = { ...table, position: [BLACKJACK_AT[0] - 2.75, 1.68, BLACKJACK_AT[1] + 1.35] as [number, number, number], target: [BLACKJACK_AT[0], 0.95, BLACKJACK_AT[1]] as [number, number, number], fov: 44 };
     setView(beside);
     setLook(lookAt(beside));
     walkPosition.current = { x: beside.position[0], z: beside.position[2] };
     drag.current = null;
     stick.current = null;
     move.current = { x: 0, z: 0 };
-  }, [beginLoading, blackjack]);
+  }, [beginLoading, blackjack, chess]);
 
 
   const brickView = VIEWS.find((entry) => entry.id === 'brick-blitz')!;
@@ -280,6 +353,14 @@ export function App() {
       setArcadeGame('pinball');
     }
   }, []);
+
+  // ?seat=1 jumps straight to the card table, without walking there.
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('seat') !== '1') return;
+    beginLoading('Entering Blackjack');
+    dealAfterLoad.current = true;
+    setSeated(true);
+  }, [beginLoading]);
 
   /**
    * The walk hint steps aside on its own, but the clock only starts once the bar is
@@ -376,6 +457,26 @@ export function App() {
                   move={move}
                   seat={seated}
                   blackjack={blackjack.state}
+                  matchScroll={seated && !loading && (
+                    <MatchScroll
+                      page={rulesOpen ? 'rules' : chess.winner && !resultDismissed ? (chess.winner === 'B' ? 'win' : 'lose') : null}
+                      home={chess.blackHome}
+                      captures={chess.captures.B}
+                      homeGoal={chess.toWin}
+                      captureGoal={chess.capturesToWin}
+                      onClose={rulesOpen ? closeRules : () => setResultDismissed(true)}
+                    />
+                  )}
+                  chess={{
+                    board: chess.board,
+                    options: chess.options,
+                    onPlay: chess.play,
+                    showHints: !chess.winner && chess.turn?.side === 'B',
+                    whiteHome: chess.whiteHome,
+                    blackHome: chess.blackHome,
+                    whiteKills: chess.captures.W,
+                    blackKills: chess.captures.B,
+                  }}
                   onNarrowsPlay={playNarrows}
                   jukebox={{ ...jukebox, focused: jukeboxOn }}
                   onReady={loader && !loader.ready ? finishLoading : undefined}
@@ -390,7 +491,7 @@ export function App() {
                     setNearJukebox(Math.hypot(x - JUKEBOX_AT[0], z - JUKEBOX_AT[1]) < 2.7);
                     const nearNarrows = Math.hypot(x - NARROWS_AT[0], z - NARROWS_AT[1]) <= NARROWS_REACH;
                     setNearNarrows((current) => (current === nearNarrows ? current : nearNarrows));
-                    const nearTable = Math.hypot(x - 0, z - 2.0) < 3.2;
+                    const nearTable = Math.hypot(x - BLACKJACK_AT[0], z - BLACKJACK_AT[1]) < 3.2;
                     setNearTable((c) => (c === nearTable ? c : nearTable));
                     const nearPinball = Math.hypot(x - PINBALL_AT[0], z - PINBALL_AT[1]) < 3.2;
                     setNearPinball((c) => (c === nearPinball ? c : nearPinball));
@@ -445,6 +546,7 @@ export function App() {
               onRestart={() => blackjack.start()}
             />
           )}
+
 
           {!jukeboxOn && !seated && !playingArcade && nearPinball && (
             <button
@@ -617,4 +719,3 @@ function WalkPad({ move }: { move: React.RefObject<{ x: number; z: number }> }) 
     </div>
   );
 }
-

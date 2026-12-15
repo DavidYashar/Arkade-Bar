@@ -1,19 +1,24 @@
 import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { Clone, useGLTF, useTexture } from '@react-three/drei';
-import type { Object3D } from 'three';
-import { BackSide, BufferAttribute, CanvasTexture, LinearFilter, Mesh, MeshBasicMaterial, MeshStandardMaterial, PerspectiveCamera, PointLight, PropertyBinding, SpotLight, SRGBColorSpace, Vector3 } from 'three';
+import { Clone, Html, useGLTF, useTexture } from '@react-three/drei';
+import type { Group, Object3D } from 'three';
+import { BufferAttribute, CanvasTexture, LinearFilter, Mesh, MeshBasicMaterial, MeshStandardMaterial, PerspectiveCamera, PointLight, PropertyBinding, SpotLight, Vector3 } from 'three';
 import type { View } from './views';
 import { ReadySignal } from './ReadySignal';
 import { FrameCap, PerfOverlay, PerfProbe } from './Perf';
 import { VIEWS } from './views';
-import { blocked, insideBounds, BRICK_BLITZ_AT, CHESTERFIELD_AT, DOOR_AT, ENTRANCE_COUCH_AT, ENTRANCE_PLANTERS, ENTRANCE_TABLE_AT, INTERIOR_PLANTERS, JUKEBOX_AT, NARROWS_AT, NARROWS_REACH, NARROWS_SCALE, NARROWS_YAW, PINBALL_AT } from './colliders';
+import { BLACKJACK_AT, blocked, insideBounds, BRICK_BLITZ_AT, CHESTERFIELD_AT, DOOR_AT, ENTRANCE_COUCH_AT, ENTRANCE_PLANTERS, ENTRANCE_TABLE_AT, INTERIOR_PLANTERS, JUKEBOX_AT, NARROWS_AT, NARROWS_REACH, NARROWS_SCALE, NARROWS_YAW, PINBALL_AT } from './colliders';
 import { BrickBlitzNeon, JukeboxNeon, PinballNeon, RescueBoatNeon } from './ArcadeNeon';
-import { BlackjackHangingSign } from './BlackjackHangingSign';
+import type { Cell, Move } from '@/games/pawn-blackjack/chess';
+import { BlackjackWallNeon } from './BlackjackHangingSign';
 import { RearBarShelfStock } from './RearBarShelfStock';
 import { CounterNotice } from './CounterNotice';
-import { BlackjackCards, BlackjackTable } from '@/games/blackjack/Blackjack3D';
+import { DesertExterior } from './DesertExterior';
+import { BlackjackCards, CARD_H, CARD_W } from '@/games/blackjack/Blackjack3D';
+import { BACK_ART } from '@/games/blackjack/deck';
+import { BJ_ZONE_Z, PARLOUR, ParlourTable } from '@/arcade/ParlourTable';
 import { TableResult } from '@/games/blackjack/TableResult';
+import { ScrollSpindle } from '@/games/blackjack/MatchScroll';
 import type { BlackjackState } from '@/games/blackjack/useBlackjack';
 import { NarrowsCabinet } from '@/games/rescue-boat/NarrowsCabinet';
 import { Jukebox, type JukeboxControls } from '@/games/jukebox/Jukebox';
@@ -104,8 +109,8 @@ function Player({
       lens.updateProjectionMatrix();
     }
     if (seat) {
-      camera.position.set(0, 2.15, 2.0);
-      camera.rotation.set(-Math.PI / 2, 0, 0, 'YXZ');
+      camera.position.set(BLACKJACK_AT[0] - SEAT_BACK, SEAT_HEIGHT, BLACKJACK_AT[1]);
+      camera.rotation.set(-Math.PI / 2, 0, -Math.PI / 2, 'YXZ');
       return;
     }
     const step = Math.min(delta, 0.05) * SPEED;
@@ -260,6 +265,12 @@ function Leaf({ side }: { side: -1 | 1 }) {
   );
 }
 
+/** The seat: back from the table and above it, so it reads as someone leaning in. */
+const SEAT_BACK = 0;
+const SEAT_HEIGHT = 1.96;
+/** The tilt lands about 25 degrees off vertical: enough to see the far rail, no more. */
+const SEAT_FOCUS_Y = 0.9;
+
 const REPLACED_BLOCKOUT_SURFACES = new Set([
   'wall_left', 'wall_right', 'wall_back', 'card_table', 'card_felt', 'floor', 'sidewalk',
   'ceiling', 'duct_-3.2', 'duct_3.2', 'ring_a', 'ring_b',
@@ -413,41 +424,6 @@ function NeonSign() {
 
 
 /** The sky: NASA's star map on one inside-out sphere, carried with the camera. */
-function SkyStars() {
-  const texture = useTexture('/textures/sky_stars.avif');
-  const pivot = useRef<Object3D>(null);
-  const sphere = useRef<Object3D>(null);
-  const camera = useThree((s) => s.camera);
-
-  useEffect(() => {
-    if (!texture) return;
-    texture.colorSpace = SRGBColorSpace;
-    texture.anisotropy = 4;
-    texture.needsUpdate = true;
-  }, [texture]);
-
-  useFrame((_, delta) => {
-    if (pivot.current) pivot.current.position.copy(camera.position);
-    if (sphere.current) sphere.current.rotation.y += delta * 0.002;
-  });
-
-  return (
-    <group ref={pivot} frustumCulled={false}>
-      <mesh ref={sphere} renderOrder={-1000} frustumCulled={false} rotation={[Math.PI / 2 - 0.409, 0, 0]}>
-        <sphereGeometry args={[250, 64, 32]} />
-        <meshBasicMaterial
-          map={texture}
-          side={BackSide}
-          depthWrite={false}
-          depthTest={false}
-          fog={false}
-          toneMapped={false}
-        />
-      </mesh>
-    </group>
-  );
-}
-
 function WoodWalls() {
   const { scene } = useGLTF('/models/bar/arkade-wood-walls.glb');
   return <primitive object={scene} />;
@@ -698,8 +674,8 @@ function WarmPrograms({ seat, onWarm }: { seat: boolean; onWarm: () => void }) {
     // one frame, so every child has committed before anything is compiled
     const start = window.requestAnimationFrame(() => {
       if (seat) {
-        camera.position.set(0, 2.15, 2.0);
-        camera.rotation.set(-Math.PI / 2, 0, 0, 'YXZ');
+        camera.position.set(BLACKJACK_AT[0] - SEAT_BACK, SEAT_HEIGHT, BLACKJACK_AT[1]);
+        camera.rotation.set(-Math.PI / 2, 0, -Math.PI / 2, 'YXZ');
         camera.updateMatrixWorld(true);
       }
       const compile = (gl as unknown as { compileAsync?: (s: unknown, c: unknown) => Promise<void> }).compileAsync;
@@ -721,18 +697,65 @@ function WarmPrograms({ seat, onWarm }: { seat: boolean; onWarm: () => void }) {
   return null;
 }
 
+/**
+ * Publishes the scroll roll's length as seen on screen, so the unfolded page is exactly
+ * as tall as the paper roll it comes out of.
+ */
+function ParlourDisplayCards() {
+  const back = useTexture(BACK_ART);
+  const cards = useRef<Group>(null);
+  useFrame(({ camera }) => {
+    const { x, z } = camera.position;
+    if (cards.current) cards.current.visible = Math.abs(x) <= 6.9 && z >= -9 && z < DOOR_AT[1];
+  });
+
+  return (
+    <group ref={cards} visible={false} name="Face-down blackjack display cards"
+      position={[BLACKJACK_AT[0] + .15, PARLOUR.top + .003, BLACKJACK_AT[1] + BJ_ZONE_Z]}>
+      {[-1, 1].map((side) => (
+        <group key={side} position={[side * .025, side > 0 ? .001 : 0, side * .081]}
+          rotation={[0, Math.PI / 2 + side * .16, 0]}>
+          <mesh rotation={[-Math.PI / 2, 0, 0]}>
+            <planeGeometry args={[CARD_W, CARD_H]} />
+            <meshStandardMaterial map={back} roughness={.94} />
+          </mesh>
+        </group>
+      ))}
+    </group>
+  );
+}
+
+function ScrollHeight() {
+  const last = useRef(0);
+  useFrame(({ camera, size }) => {
+    const y = PARLOUR.top + PARLOUR.railHeight + 0.031;
+    const z = BLACKJACK_AT[1] - PARLOUR.length / 2 + PARLOUR.railWidth * .9;
+    const x = BLACKJACK_AT[0];
+    const a = new Vector3(x + 0.41, y, z).project(camera);
+    const b = new Vector3(x - 0.41, y, z).project(camera);
+    const px = Math.round(Math.abs(a.y - b.y) * 0.5 * size.height);
+    if (px > 0 && px !== last.current) {
+      last.current = px;
+      document.documentElement.style.setProperty('--scroll-h', `${px}px`);
+    }
+  });
+  return null;
+}
+
 export function BarScene({
   view,
   look,
   move,
   seat,
   blackjack,
+  matchScroll,
   paused,
   onNarrowsPlay,
   onPosition,
   onWalk,
   onReady,
   onTableReady,
+  chess,
   onSeatedVisible,
   seatedVisibleKey,
   loadingId,
@@ -744,6 +767,17 @@ export function BarScene({
   move: React.RefObject<{ x: number; z: number }>;
   seat: boolean;
   blackjack: BlackjackState;
+  matchScroll?: React.ReactNode;
+  chess?: {
+    board: Cell[];
+    options: Move[];
+    onPlay: (move: Move) => void;
+    showHints: boolean;
+    whiteHome?: number;
+    blackHome?: number;
+    whiteKills?: number;
+    blackKills?: number;
+  };
   paused?: boolean;
   onNarrowsPlay: () => void;
   onPosition: (x: number, z: number) => void;
@@ -807,10 +841,11 @@ export function BarScene({
         onWalk={onWalk}
       />
       <JukeboxListener update={jukebox.updateListener} doorOpen={doorOpen} />
-      <SkyStars />
+      <DesertExterior shadows={!coarse} />
       <SideWalls />
       <LabelAnchors />
-      <BlackjackTable receiveShadow={seat} />
+      <ParlourTable receiveShadow={seat} chess={chess} />
+      {!seat && <Suspense fallback={null}><ParlourDisplayCards /></Suspense>}
       {/* The room stays mounted while seated. Unmounting it meant the whole scene
           suspended on the way back up, which left the player outside in the stars. */}
       <group visible={!(coarse && seat)}>
@@ -833,7 +868,7 @@ export function BarScene({
       <group visible={!(coarse && seat)}>
       {(
         <>
-          <BlackjackHangingSign />
+          <BlackjackWallNeon />
           <Blockout />
           <RearBar />
           <PinballCabinet />
@@ -854,6 +889,25 @@ export function BarScene({
         </>
       )}
       </group>
+      {seat && matchScroll && (
+        <group position={[BLACKJACK_AT[0], PARLOUR.top + PARLOUR.railHeight + .031, BLACKJACK_AT[1] - PARLOUR.length / 2 + PARLOUR.railWidth * .9]}>
+          <ScrollHeight />
+          <ScrollSpindle />
+          <Html
+          position={[0, .019, .025]}
+          calculatePosition={(anchor, camera, size) => {
+            const point = anchor.getWorldPosition(new Vector3()).project(camera);
+            const x = (point.x + 1) * size.width / 2;
+            const panelWidth = Math.min(832, size.width - 32);
+            return [Math.max(8, Math.min(x, size.width - panelWidth - 8)), (1 - point.y) * size.height / 2];
+          }}
+          zIndexRange={[9, 8]}
+          style={{ pointerEvents: 'none' }}
+        >
+            {matchScroll}
+          </Html>
+        </group>
+      )}
       {seat && (
         <>
           <Suspense fallback={null}>

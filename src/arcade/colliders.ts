@@ -12,13 +12,19 @@ export type Box = {
 };
 
 export const PINBALL_AT = [-5.55, 2.2] as const;
-export const BRICK_BLITZ_AT = [5.50, 2.15] as const;
+export const BRICK_BLITZ_AT = [5.50, 1.55] as const;
 // The jukebox uses its flat back as the origin, just inside the wall lining.
 export const JUKEBOX_AT = [6.856, -3.15] as const;
 export const CHESTERFIELD_AT = [3.55, JUKEBOX_AT[1]] as const;
 export const ENTRANCE_COUCH_AT = [-4.30, 6.80] as const;
 export const ENTRANCE_TABLE_AT = [ENTRANCE_COUCH_AT[0], 4.95] as const;
 // the cocktail table stands against the left wall past the pinball, head to the wall
+/**
+ * The card table. It stands to the right of the Brick Blitz cabinet, along the same
+ * wall, clear of its footprint (that cabinet ends at z 3.05) and of the front wall.
+ */
+export const BLACKJACK_AT = [5.10, 4.90] as const;
+
 export const NARROWS_AT = [-5.76, -1.28] as const;
 export const NARROWS_YAW = Math.PI / 2;
 // built at 1.67 by 0.99, scaled to sit beside the pinball at the same size
@@ -47,8 +53,9 @@ export const FURNITURE: Box[] = [
   // the bar counter and the back bar
   { minX: -4.09, maxX: 4.09, minZ: -7.54, maxZ: -6.56 },
   { minX: -3.67, maxX: 3.67, minZ: -8.9, maxZ: -8.32 },
-  // the card table
-  { minX: -1.15, maxX: 1.15, minZ: 1.4, maxZ: 2.6 },
+  // the card table: a round table 2.85 m across, so the box is square around it
+  { minX: BLACKJACK_AT[0] - 1.47, maxX: BLACKJACK_AT[0] + 1.47,
+    minZ: BLACKJACK_AT[1] - 0.97, maxZ: BLACKJACK_AT[1] + 0.97 },
   // the lounge
   { minX: ENTRANCE_COUCH_AT[0] - 1.30, maxX: ENTRANCE_COUCH_AT[0] + 1.30,
     minZ: ENTRANCE_COUCH_AT[1] - .54, maxZ: ENTRANCE_COUCH_AT[1] + .50 },
